@@ -5,7 +5,8 @@ Lumina Sync is a local web app that takes **plain song lyrics + an audio file** 
 **Auto Sync Lyrics**. No tapping, no manual timing, no paid API.
 
 It runs fully on your Windows 11 PC. Audio and lyrics never leave the computer (the only
-network use is the one-time download of open-source AI models).
+network use is the one-time download of open-source AI models, and the optional **Find lyrics**
+search on LRCLIB / Genius).
 
 ---
 
@@ -14,30 +15,41 @@ network use is the one-time download of open-source AI models).
 ### Requirements
 
 - Windows 11 (64-bit)
-- Python 3.11 or newer (tested with 3.14)
-- Node.js 20 or newer
-- FFmpeg on PATH — `winget install Gyan.FFmpeg`
+- Internet connection for the first setup and the first sync
 - Optional: NVIDIA GPU with a recent driver (tested on RTX 3060, 12 GB, driver 621+). CPU works too.
+
+Python 3.10+ is installed by the installer when it is missing. Node.js is not needed.
 
 ### Install once
 
-Double-click **`setup.bat`**.
+Download **`LuminaSync-Setup-1.1.0.exe`** from the
+[Releases page](https://github.com/praalzzzz/LyricsSync/releases) and double-click it.
 
-It does all of this for you:
+1. Choose the install folder (default: `%LOCALAPPDATA%\Programs\Lumina Sync`, no admin rights needed).
+2. Keep the box **“Install Python packages now”** ticked. A console window opens and:
+   - creates a Python environment in `.venv` inside the install folder,
+   - installs PyTorch (CUDA 12.8 build; CPU fallback if it fails),
+   - installs the backend packages (FastAPI, faster-whisper, transformers, Demucs, Pillow…),
+   - installs FFmpeg with `winget` when it is missing.
+   This downloads about 3 GB and takes 5–20 minutes.
+3. Finish. The installer adds **Lumina Sync** to the Start Menu (and the desktop if you ticked it).
 
-1. Creates a Python virtual environment in `.venv`.
-2. Installs PyTorch with CUDA 12.8 (`cu128` wheel index); if that fails, it installs the CPU build.
-3. Installs the backend packages (FastAPI, faster-whisper, transformers, Demucs, Pillow…).
-4. Runs `npm install` and `npm run build` in `frontend/`.
-5. Builds the frontend into `frontend/dist`.
+If you untick the package step, `start.bat` runs it on the first launch instead.
 
 ### Start the app
 
-Double-click **`start.bat`**.
+Open **Lumina Sync** from the Start Menu (or double-click `start.bat` in the install folder).
 
 - The server starts at **http://127.0.0.1:8000**.
 - Your default browser opens automatically after ~3 seconds.
 - Keep the console window open. Press `Ctrl+C` there to stop the server.
+- Uninstall from Windows Settings → Apps. Your `data` folder (projects) is kept.
+
+### Run from the source code (optional)
+
+Clone the repo, then install the runtime with `powershell -ExecutionPolicy Bypass -File installer\install_runtime.ps1`
+(frontend build: `cd frontend && npm install && npm run build`), then run `start.bat`.
+To build the installer yourself, run `installer\build_installer.cmd` (needs Inno Setup 6: `winget install JRSoftware.InnoSetup`).
 
 ### First synchronization
 
@@ -326,8 +338,13 @@ npm run dev
 
 ```
 LyricsSync/
-├─ setup.bat                  one-time installer
-├─ start.bat                  start server + open browser
+├─ start.bat                  start server + open browser (installed app / source run)
+├─ installer/
+│  ├─ LuminaSync.iss          Inno Setup installer definition
+│  ├─ build_installer.cmd     builds the frontend + LuminaSync-Setup.exe
+│  ├─ install_runtime.ps1     creates .venv and installs Python packages (first-time setup)
+│  ├─ install_runtime.cmd     console wrapper used by the installer and start.bat
+│  └─ assets/app.ico          app icon
 ├─ backend/
 │  ├─ requirements.txt
 │  └─ app/
@@ -372,4 +389,5 @@ LyricsSync/
 - **Port 8000 already in use** — stop the other process or start manually on another port:
   `.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8010 --app-dir backend`
   (the frontend uses relative `/api` calls, so opening the new port works).
-- **Missing Demucs** — rerun `setup.bat`; the package is listed in `backend\requirements.txt`.
+- **Missing Demucs** — run the installer again (or `install_runtime.cmd` in the install folder);
+  the package is listed in `backend\requirements.txt`.

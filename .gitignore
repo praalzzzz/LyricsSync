@@ -16,5 +16,9 @@ data/
 .tmp/
 *.log
 .install*.log
+
+# Installer build cache and output
+installer/cache/
+installer/Output/
 frontend/tsconfig.tsbuildinfo
 *.tsbuildinfo

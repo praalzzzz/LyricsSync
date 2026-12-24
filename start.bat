@@ -4,21 +4,24 @@ title Lumina Sync - Lyrics Synchronization Studio
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\python.exe" (
-  echo First run: setup is needed.
-  call setup.bat
+  echo First run: setting up the Python environment...
+  if exist "install_runtime.cmd" (
+    call "install_runtime.cmd"
+  ) else if exist "installer\install_runtime.cmd" (
+    call "installer\install_runtime.cmd"
+  )
+)
+
+if not exist ".venv\Scripts\python.exe" (
+  echo [ERROR] Setup is not complete. Run the Lumina Sync installer again.
+  pause
+  exit /b 1
 )
 
 if not exist "frontend\dist\index.html" (
-  echo Frontend build not found. Building it now...
-  pushd frontend
-  call npm install --no-audit --no-fund
-  call npm run build
-  popd
-  if not exist "frontend\dist\index.html" (
-    echo [ERROR] Frontend build failed. Run setup.bat and check the messages.
-    pause
-    exit /b 1
-  )
+  echo [ERROR] Frontend files are missing. Run the Lumina Sync installer again.
+  pause
+  exit /b 1
 )
 
 where ffmpeg >nul 2>nul
