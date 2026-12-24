@@ -1,0 +1,11 @@
+# Lyrics Sync Studio - backend dependencies
+# Torch is installed separately by setup.bat with the CUDA wheel index (see README).
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+numpy>=1.26
+soundfile>=0.12
+faster-whisper>=1.1
+transformers>=4.45
+pillow>=10.0
+demucs>=4.0

@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Local data (projects, audio, cache, renders, settings)
+data/
+
+# Logs and scratch
+.logs/
+.tmp/
+*.log
+.install*.log
+frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
