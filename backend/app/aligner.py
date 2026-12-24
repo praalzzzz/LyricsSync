@@ -119,28 +119,128 @@ def transcript_tokens(segments: list[dict]) -> list[dict]:
     return out
 
 
+def _edit_ratio(a: str, b: str) -> float:
+    """Levenshtein similarity in [0, 1]. 1.0 means the strings are the same."""
+    if a == b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+        prev = cur
+    return 1.0 - prev[-1] / max(len(a), len(b))
+
+
+# Spelling patterns that sound the same in sung / mumbled English.
+_PHONETIC_RULES = [
+    ("tch", "\x01"), ("tion", "shn"), ("sion", "shn"), ("ch", "\x01"),
+    ("ph", "f"), ("ck", "k"), ("qu", "kw"), ("wh", "w"), ("kn", "n"),
+    ("wr", "r"), ("dg", "j"), ("gh", ""), ("x", "ks"), ("z", "s"),
+    ("v", "f"), ("q", "k"), ("c", "k"),
+]
+
+
+def phonetic_key(word: str) -> str:
+    """A rough spelling of how a word sounds, so 'bitch' ~ 'bih' and 'ass' ~ 'as'.
+
+    Whisper often writes mumbled or slurred words the way they sound
+    ('bitch ass' -> 'bihas'). Comparing phonetic keys lets the lyric word
+    still find its place in the audio.
+    """
+    t = normalize(word)
+    if not t:
+        return ""
+    for a, b in _PHONETIC_RULES:
+        t = t.replace(a, b)
+    t = t.replace("\x01", "ch")
+    if len(t) > 3 and t.endswith("e"):
+        t = t[:-1]  # silent final e: 'love' -> 'lof', 'nite' -> 'nit'
+    out: list[str] = []
+    prev = ""
+    for ch in t:
+        if ch != prev:
+            out.append(ch)
+        prev = ch
+    return "".join(out)
+
+
 def sim(a: str, b: str) -> float:
     if a == b:
         return 1.0
     if not a or not b:
         return 0.0
     la, lb = len(a), len(b)
-    if min(la, lb) >= 3 and (a.startswith(b) or b.startswith(a)):
-        return 0.86
     if min(la, lb) == 1:
         return 0.0
+    best = 0.0
+    if min(la, lb) >= 3 and (a.startswith(b) or b.startswith(a)):
+        best = 0.86
     if la >= 2 and lb >= 2 and abs(la - lb) <= max(2, max(la, lb) // 2):
         sa = {a[i:i + 2] for i in range(la - 1)}
         sb = {b[i:i + 2] for i in range(lb - 1)}
         if sa and sb:
             dice = 2.0 * len(sa & sb) / (len(sa) + len(sb))
             if dice >= 0.4:
-                return round(0.5 + 0.5 * dice, 4)
-    return 0.0
+                best = max(best, round(0.5 + 0.5 * dice, 4))
+    # Phonetic comparison: catches mumbled / slang transcript spellings.
+    pa, pb = phonetic_key(a), phonetic_key(b)
+    if len(pa) >= 2 and len(pb) >= 2 and abs(len(pa) - len(pb)) <= max(2, max(len(pa), len(pb)) // 2):
+        er = _edit_ratio(pa, pb)
+        if er >= 0.6:
+            best = max(best, round(0.97 * er, 4))
+    return best
 
 
-def align_tokens(lyr: list[str], tr: list[str]) -> list[tuple[int, int, float]]:
-    """Monotonic global alignment. Returns matched (lyric_idx, transcript_idx, similarity)."""
+# Multi-word merges: (lyric words, transcript words). Covers slurred words that
+# Whisper joins ('bitch ass' -> 'bihas') or splits into two tokens.
+_BLOCK_SHAPES = ((2, 1), (3, 1), (1, 2), (1, 3), (2, 2))
+_BLOCK_MINSIM = 0.66
+
+
+class _Blocks:
+    """Cached joined spellings / phonetic keys for runs of 2-3 tokens."""
+
+    def __init__(self, words: list[str]):
+        self.words = words
+        self.phon = [phonetic_key(w) for w in words]
+        self.bigrams: dict[tuple[int, int], set[str]] = {}
+        for k in (2, 3):
+            for i in range(len(words) - k + 1):
+                key = "".join(self.phon[i:i + k])
+                self.bigrams[(i, k)] = {key[q:q + 2] for q in range(len(key) - 1)}
+
+    def keys(self, i: int, k: int) -> tuple[str, str]:
+        return "".join(self.words[i:i + k]), "".join(self.phon[i:i + k])
+
+    def sim(self, i: int, k: int, other: "_Blocks", j: int, l: int) -> float:
+        raw_a, ph_a = self.keys(i, k)
+        raw_b, ph_b = other.keys(j, l)
+        if not raw_a or not raw_b:
+            return 0.0
+        if ph_a and ph_b and ph_a[0] != ph_b[0]:
+            return 0.0
+        sa = self.bigrams[(i, k)] if k > 1 else {ph_a[q:q + 2] for q in range(len(ph_a) - 1)}
+        sb = other.bigrams[(j, l)] if l > 1 else {ph_b[q:q + 2] for q in range(len(ph_b) - 1)}
+        if sa and sb:
+            dice = 2.0 * len(sa & sb) / (len(sa) + len(sb))
+            if dice < 0.25:
+                return 0.0
+        return max(_edit_ratio(raw_a, raw_b), _edit_ratio(ph_a, ph_b))
+
+
+def align_tokens(lyr: list[str], tr: list[str]) -> list[tuple[list[int], list[int], float]]:
+    """Monotonic global alignment.
+
+    Returns matched blocks as (lyric_indices, transcript_indices, similarity).
+    A block holds one token on each side for a normal match, or 2-3 lyric words
+    against one transcript token (or the reverse) when slurred singing merges or
+    splits words.
+    """
     n, m = len(lyr), len(tr)
     if n == 0 or m == 0:
         return []
@@ -160,6 +260,9 @@ def align_tokens(lyr: list[str], tr: list[str]) -> list[tuple[int, int, float]]:
             if s >= MINSIM:
                 row[j] = 1.0 + 1.5 * (s - MINSIM)
         score_cols.append(row)
+
+    lb = _Blocks(lyr)
+    tb = _Blocks(tr)
 
     dp = [[NEG] * (m + 1) for _ in range(n + 1)]
     bt = [bytearray(m + 1) for _ in range(n + 1)]
@@ -185,15 +288,32 @@ def align_tokens(lyr: list[str], tr: list[str]) -> list[tuple[int, int, float]]:
                 v = dpp[j - 1] + s
                 if v > best:
                     best, choice = v, 3
+            for si, (k, l) in enumerate(_BLOCK_SHAPES):
+                if i < k or j < l:
+                    continue
+                base = dp[i - k][j - l]
+                if base <= NEG / 2:
+                    continue
+                bs = lb.sim(i - k, k, tb, j - l, l)
+                if bs >= _BLOCK_MINSIM:
+                    v = base + 1.0 + 1.5 * (bs - MINSIM) - 0.04 * (k + l - 2)
+                    if v > best:
+                        best, choice = v, 10 + si
             dpi[j] = best
             bti[j] = choice
 
-    matches: list[tuple[int, int, float]] = []
+    matches: list[tuple[list[int], list[int], float]] = []
     i, j = n, m
     while i > 0 or j > 0:
         c = bt[i][j] if i >= 0 and j >= 0 else 0
-        if i > 0 and j > 0 and c == 3:
-            matches.append((i - 1, j - 1, sim(lyr[i - 1], tr[j - 1])))
+        if c >= 10:
+            k, l = _BLOCK_SHAPES[c - 10]
+            s = lb.sim(i - k, k, tb, j - l, l)
+            matches.append((list(range(i - k, i)), list(range(j - l, j)), s))
+            i -= k
+            j -= l
+        elif c == 3:
+            matches.append(([i - 1], [j - 1], sim(lyr[i - 1], tr[j - 1])))
             i -= 1
             j -= 1
         elif i > 0 and (j == 0 or c == 1):
@@ -263,21 +383,28 @@ def _fill_times(items: list[dict], timed: list[dict | None], duration: float) ->
 
 
 def enforce_monotonic(timed: list[dict | None], duration: float) -> None:
+    """Keep word times in order and inside the song, with every word longer than zero."""
+    dur = max(0.02, float(duration))
     last = 0.0
     for t in timed:
         if t is None or t.get("start") is None:
             continue
-        if t["start"] < last:
-            t["start"] = last
-        if t["end"] is None or t["end"] < t["start"]:
-            t["end"] = t["start"] + 0.02
-        if t["start"] > duration:
-            t["start"] = duration
-        if t["end"] > duration:
-            t["end"] = duration
-        if t["end"] < t["start"]:
-            t["end"] = t["start"]
-        last = t["end"]
+        st = float(t["start"])
+        en = float(t["end"]) if t.get("end") is not None else st + 0.02
+        if st < last:
+            st = last
+        if st > dur - 0.01:
+            st = max(0.0, dur - 0.02)
+        if en <= st:
+            en = st + 0.02
+        if en > dur:
+            en = dur
+        if en <= st:
+            st = max(0.0, en - 0.02)
+        t["start"] = round(st, 4)
+        t["end"] = round(en, 4)
+        last = en
+
 
 
 def build_result(
@@ -311,17 +438,29 @@ def build_result(
     matches = align_tokens(lex, tr_norm)
 
     timed: list[dict | None] = [None] * len(flat)
-    for l_i, t_i, s in matches:
-        k = lex_idx[l_i]
-        t = tr[t_i]
-        timed[k] = {
-            "start": t["start"],
-            "end": t["end"],
-            "confidence": round(max(0.05, min(1.0, (0.45 + 0.55 * s) * (0.55 + 0.45 * t["prob"]))), 3),
-            "matched": True,
-            "source": "transcript",
-            "similarity": round(s, 3),
-        }
+    for lyr_ids, tr_ids, s in matches:
+        t0 = tr[tr_ids[0]]
+        t1 = tr[tr_ids[-1]]
+        span_start = float(t0["start"])
+        span_end = max(float(t1["end"]), span_start + 0.02 * len(lyr_ids))
+        prob = sum(tr[j]["prob"] for j in tr_ids) / len(tr_ids)
+        conf = round(max(0.05, min(1.0, (0.45 + 0.55 * s) * (0.55 + 0.45 * prob))), 3)
+        weights = [max(1, len(flat[lex_idx[li]]["norm"])) for li in lyr_ids]
+        total_w = float(sum(weights))
+        cur = span_start
+        span = span_end - span_start
+        for li, wgt in zip(lyr_ids, weights):
+            k = lex_idx[li]
+            dur = span * wgt / total_w
+            timed[k] = {
+                "start": cur,
+                "end": cur + dur,
+                "confidence": conf,
+                "matched": True,
+                "source": "transcript",
+                "similarity": round(s, 3),
+            }
+            cur += dur
 
     # Fill gaps on the lexical subsequence, then copy back to flat array
     sub_items = [{"norm": flat[k]["norm"]} for k in lex_idx]

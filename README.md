@@ -73,7 +73,8 @@ Keyboard: `Space` play/pause · `←` / `→` seek 5 s · `F` fullscreen.
 2. Enter song title and artist (optional, used in exports and metadata).
 3. Upload audio: MP3, WAV, FLAC, M4A, OGG (also AAC, OPUS, AIFF, WMA, WEBM). Max 600 MB.
 4. Paste the complete plain lyrics. Section headers like `[Verse 1]`, `[Chorus]`, `[Bridge]`
-   are optional and become TTML `itunes:song-part` sections.
+   are optional and become TTML `itunes:song-part` sections. No lyrics at hand? Press
+   **Find lyrics** in the Lyrics section to search LRCLIB and Genius and paste a result.
 5. Press **Auto Sync Lyrics**.
 6. Watch real progress: analyzing audio → (separating vocals) → detecting vocal segments
    and transcribing → reading vocal structure → aligning lyrics → generating word timestamps →
@@ -82,6 +83,23 @@ Keyboard: `Space` play/pause · `←` / `→` seek 5 s · `F` fullscreen.
    if you want an MP4.
 
 The project saves itself automatically (name, lyrics, audio link, result) in `data/projects.db`.
+
+### Finding lyrics (LRCLIB and Genius)
+
+Press **Find lyrics** next to the Lyrics heading. The dialog searches two public sources at once
+and needs no API key or login:
+
+- **LRCLIB** (`lrclib.net/api`) — community database with a public JSON API. Results marked
+  “has timed version” also have synced lyrics there; only the plain text is pasted, because
+  timestamps always come from your audio.
+- **Genius** (`genius.com`) — results come from Genius's public search endpoint; the lyrics are
+  read from the public song page. Section headers like `[Chorus]` are kept.
+
+Type a song title and artist (pre-filled from the project fields), pick a result with
+**Use lyrics**, and the text goes into the Lyrics box for you to check or edit before syncing.
+If one source does not answer, the dialog shows which one and still lists the other source.
+Genius can change its page layout at any time; if reading fails, use an LRCLIB result or paste
+the lyrics by hand. Search needs internet access and sends only the song query to those sites.
 
 ---
 
@@ -98,11 +116,16 @@ The pasted lyrics are always the **source of truth**. Whisper is never allowed t
 4. **Lyric-to-transcript alignment** — both texts are normalized and aligned with a global
    monotonic dynamic program (Needleman–Wunsch style, similarity-scored). This gives a rough time
    window for every lyric word and handles repeated choruses, ad-libs and small lyric differences.
-   Words Whisper heard but that are not in your lyrics are skipped; words in your lyrics that
-   Whisper missed are interpolated between their aligned neighbours and flagged as low confidence.
+   Words are also compared by **sound** (phonetic key), and 2–3 lyric words can merge into one
+   transcript token (or the reverse). This keeps mumbled and slurred singing in sync, for
+   example when Whisper writes “bitch ass” as “bihas”. Words Whisper heard but that are not in
+   your lyrics are skipped; words in your lyrics that Whisper missed are interpolated between
+   their aligned neighbours and flagged as low confidence.
 5. **CTC forced alignment (per line)** — a `wav2vec2` CTC model (WhisperX-style) runs on a window
    around each line. A Viterbi pass over the emission frames aligns the **characters of your
    lyric words** directly to the audio and gives exact word starts/ends and a confidence score.
+   Lines that Whisper could not match at all still get a direct audio alignment inside the gap
+   between their neighbours, with confidence capped and the line marked **for review**.
    If a line cannot be aligned reliably, the transcript-mapping times are kept unchanged.
 6. **Post-processing** — monotonic, clamped timestamps; line start/end derived from words;
    per-word and per-line confidence; lines under the threshold (default 55 %) or with many
@@ -118,6 +141,10 @@ The pasted lyrics are always the **source of truth**. Whisper is never allowed t
   wav2vec2 model.
 - Very long sustained notes, screams, heavily processed vocals or lyrics that differ a lot from
   the recording reduce confidence — those lines are flagged. Use the editor to fix them.
+- Heavily mumbled or slurred vocals (for example Playboi Carti style ad-libs) are hard for any
+  speech model. Phonetic matching and the per-line audio alignment recover many of those lines,
+  but some lines stay marked **for review** — listen to them and fix with the editor if needed.
+  Vocal separation (Demucs) usually helps on dense rap mixes.
 - Results depend on audio quality. A clean vocal (or Demucs separation) improves everything.
 
 ### Caching
@@ -160,8 +187,10 @@ Open with **Export** (top bar or left panel). The modal shows a **live preview**
 | **WebVTT** | word in cues | Inline `<hh:mm:ss.mmm>` word timestamps |
 | **Plain text** | none | Lyrics only |
 
-Validation blocks export when lines are missing start/end times or words have invalid times.
-Warnings (low-confidence lines, overlaps, lines past the end) are shown but do not block export.
+Validation blocks export only when there are no lyric lines at all. A line without a valid
+start/end time is left out of timed formats (LRC, Enhanced LRC, TTML, SRT, WebVTT) and kept in
+JSON and plain text; this is shown as a warning. Warnings (low-confidence lines, overlaps, lines
+past the end) never block export. Re-run Auto Sync to time lines that were left out.
 
 ### TTML details (Spicy Lyrics / Apple Music)
 
@@ -253,11 +282,13 @@ Data lives in `data/` (`projects.db` SQLite, `projects/<id>/` files, `cache/`, `
 
 ## 9. Privacy and security
 
-- Audio, lyrics, alignment and video rendering run locally and are never sent to a third party.
+- Audio, lyrics, alignment, exports and video rendering run locally and are never sent to a third party.
 - Uploaded files are validated (extension, size, FFprobe audio stream) before use.
-- Only local model downloads from Hugging Face use the network (Whisper and wav2vec2 weights).
+- The network is used only for local model downloads from Hugging Face (Whisper and wav2vec2
+  weights) and, when you press **Find lyrics**, for the song query sent to lrclib.net and
+  genius.com. Nothing is uploaded or sent unless you search.
 - Deleting a project deletes its folder on disk and its database row.
-- No API keys are stored because no external API is used.
+- No API keys are stored because none are needed.
 
 ---
 
@@ -302,8 +333,9 @@ LyricsSync/
 │  └─ app/
 │     ├─ main.py              FastAPI routes (projects, audio, jobs, exports, video, settings)
 │     ├─ pipeline.py          orchestration: decode → separate → transcribe → map → forced align
-│     ├─ aligner.py           lyric parsing, monotonic lyric↔transcript alignment, interpolation
+│     ├─ aligner.py           lyric parsing, phonetic monotonic lyric↔transcript alignment, interpolation
 │     ├─ forced_align.py      wav2vec2 CTC forced alignment (Viterbi) per lyric line
+│     ├─ lyrics.py            LRCLIB and Genius lyrics search + fetch (public endpoints, no key)
 │     ├─ exporters.py         LRC, Enhanced LRC, TTML, JSON, SRT, WebVTT, TXT + validation
 │     ├─ video.py             Pillow frame renderer + FFmpeg encoder
 │     ├─ jobs.py              background jobs, real progress, cancellation
@@ -312,8 +344,8 @@ LyricsSync/
 │     └─ config.py            paths, defaults, stage labels
 ├─ frontend/                  React + TypeScript + Vite + Tailwind + Framer Motion + WaveSurfer
 │  └─ src/
-│     ├─ components/          TopNav, LeftPanel, LyricsPreview, PlayerBar, EditorModal,
-│     │                       ExportModal, VideoModal, ProgressModal, ProjectsView, SettingsView
+│     ├─ components/          TopNav, LeftPanel, LyricsPreview, PlayerBar, EditorModal, ExportModal,
+│     │                       VideoModal, LyricsSearchModal, ProgressModal, ProjectsView, SettingsView
 │     ├─ audioEngine.ts       WaveSurfer wrapper; audio clock is the sync source of truth
 │     ├─ store.tsx            app state, jobs polling, toasts
 │     └─ api.ts, types.ts, lib/

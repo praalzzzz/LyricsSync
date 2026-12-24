@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, exporters, pipeline, video
+from . import db, exporters, lyrics as lyric_sources, pipeline, video
 from .audio import AudioError, ffmpeg_available, probe_info
 from .config import (
     ALLOWED_AUDIO_EXTS, CACHE_DIR, DATA_DIR, MAX_UPLOAD_BYTES, PROJECTS_DIR, ROOT_DIR, STAGE_LABELS,
@@ -602,6 +602,29 @@ def storage_clear(body: StorageClear) -> dict[str, Any]:
     else:
         raise HTTPException(status_code=400, detail="Unknown storage area")
     return {"ok": True, "freed": freed}
+
+
+# ------------------------------------------------------------------ lyrics search (LRCLIB / Genius)
+@app.get("/api/lyrics/search")
+def lyrics_search(
+    q: str = Query("", max_length=200),
+    title: str = Query("", max_length=200),
+    artist: str = Query("", max_length=200),
+) -> dict[str, Any]:
+    try:
+        return lyric_sources.search_all(title=title, artist=artist, query=q)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/lyrics/fetch")
+def lyrics_fetch(source: str = Query(...), id: str = Query("", max_length=40), url: str = Query("", max_length=500)) -> dict[str, Any]:
+    try:
+        return lyric_sources.fetch(source=source, item_id=id, url=url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lyrics source error: {str(exc)[:200]}")
 
 
 # ------------------------------------------------------------------ static frontend

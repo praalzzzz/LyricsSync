@@ -9,3 +9,4 @@ faster-whisper>=1.1
 transformers>=4.45
 pillow>=10.0
 demucs>=4.0
+httpx>=0.27

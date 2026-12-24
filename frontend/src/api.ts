@@ -3,6 +3,8 @@ import type {
   ExportResult,
   HealthInfo,
   JobInfo,
+  LyricsFetchResult,
+  LyricsSearchResponse,
   Project,
   Settings,
   StorageInfo,
@@ -78,6 +80,19 @@ export const api = {
     }, onProgress),
   startVideo: (id: string, body: Record<string, unknown>) =>
     request<{ job_id: string; existing: boolean }>(`/projects/${id}/video`, { method: 'POST', body: JSON.stringify(body) }),
+  searchLyrics: (params: { q?: string; title?: string; artist?: string }) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.title) sp.set('title', params.title)
+    if (params.artist) sp.set('artist', params.artist)
+    return request<LyricsSearchResponse>(`/lyrics/search?${sp.toString()}`)
+  },
+  fetchLyrics: (params: { source: string; id?: string; url?: string }) => {
+    const sp = new URLSearchParams({ source: params.source })
+    if (params.id) sp.set('id', params.id)
+    if (params.url) sp.set('url', params.url)
+    return request<LyricsFetchResult>(`/lyrics/fetch?${sp.toString()}`)
+  },
   listRenders: (id: string) => request<import('./types').RenderInfo[]>(`/projects/${id}/renders`),
   deleteRender: (id: string, name: string) => request<{ ok: boolean }>(`/projects/${id}/renders/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 }

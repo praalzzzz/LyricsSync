@@ -235,6 +235,16 @@ def refine_with_forced_alignment(
             w_start = max(w_start, prev_end - 0.05)
         if li + 1 < len(lines):
             w_end = min(w_end, next_start + 0.05)
+        # Lines that Whisper did not match at all (mumbled or slurred singing) still
+        # get a direct audio alignment: use the whole gap between the neighbours.
+        unmatched = not any(w.get("source") == "transcript" for w in words)
+        if unmatched:
+            w_start = max(0.0, prev_end - 0.05)
+            w_end = min(duration, next_start + 0.05)
+            if w_end - w_start > 28.0:
+                mid = (rough_start + rough_end) / 2.0
+                w_start = max(w_start, mid - 14.0)
+                w_end = min(w_end, w_start + 28.0)
         if w_end - w_start < 0.3:
             w_end = min(duration, w_start + 0.3)
         if w_end - w_start > 28.0:
@@ -270,6 +280,9 @@ def refine_with_forced_alignment(
                     base = float(w.get("confidence", 0.5))
                     ctc = float(np.exp(np.log(max(1e-4, score)) * 0.6))  # soften
                     new_conf = round(max(0.02, min(1.0, 0.55 * ctc + 0.45 * base)), 3)
+                    if unmatched:
+                        # No Whisper anchor for this line: keep it marked for review
+                        new_conf = min(new_conf, 0.4)
                     w["start"] = round(st, 3)
                     w["end"] = round(en, 3)
                     w["confidence"] = new_conf
@@ -294,18 +307,28 @@ def refine_with_forced_alignment(
         for w in ln["words"]:
             if w["start"] < last:
                 w["start"] = last
+            if w["start"] >= duration - 0.01:
+                w["start"] = max(0.0, duration - 0.02)
             if w["end"] < w["start"] + 0.01:
                 w["end"] = w["start"] + 0.01
             if w["end"] > duration:
                 w["end"] = duration
-            if w["start"] > duration:
-                w["start"] = duration
+            if w["end"] <= w["start"]:
+                w["start"] = max(0.0, w["end"] - 0.01)
+            w["start"] = round(w["start"], 3)
+            w["end"] = round(w["end"], 3)
+            if w["end"] <= w["start"]:
+                w["end"] = round(min(duration, w["start"] + 0.01), 3)
             last = w["end"]
         ln["start"] = round(min(w["start"] for w in ln["words"]), 3)
         ln["end"] = round(max(w["end"] for w in ln["words"]), 3)
         if ln["end"] > nxt and i + 1 < len(lines):
             # pull line end back to the next line's start boundary
             ln["end"] = round(max(ln["start"], nxt), 3)
+        if ln["end"] <= ln["start"]:
+            ln["end"] = round(min(duration, ln["start"] + 0.02), 3)
+            if ln["end"] <= ln["start"]:
+                ln["start"] = round(max(0.0, ln["end"] - 0.02), 3)
 
     result["meta"]["forced_alignment"] = refined_lines > 0
     result["meta"]["forced_aligned_lines"] = refined_lines

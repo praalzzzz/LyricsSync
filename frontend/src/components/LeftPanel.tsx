@@ -9,6 +9,7 @@ import {
   Music2,
   Pencil,
   RefreshCw,
+  Search,
   Sparkles,
   UploadCloud,
   Wand2,
@@ -18,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, uploadAudio } from '../api'
 import { useStudio } from '../store'
 import { fmtBytes, fmtTime, pluralize } from '../lib/format'
+import LyricsSearchModal from './LyricsSearchModal'
 import { Field, Select, Spinner, Toggle } from './ui'
 
 const LANGUAGES = [
@@ -73,6 +75,7 @@ export default function LeftPanel({
   const [uploadPct, setUploadPct] = useState(0)
   const [uploadName, setUploadName] = useState('')
   const [showSyncOpts, setShowSyncOpts] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const saveTimer = useRef<number | null>(null)
   const hydrated = useRef<string | null>(null)
@@ -326,11 +329,21 @@ export default function LeftPanel({
 
         {/* Lyrics */}
         <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="panel-title">Lyrics</h2>
-            <span className="text-[10px] text-zinc-500">
-              {pluralize(lines.length, 'line')} · {pluralize(wordCount, 'word')}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] text-zinc-500">
+                {pluralize(lines.length, 'line')} · {pluralize(wordCount, 'word')}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost !px-2 !py-1 text-[11px]"
+                onClick={() => setSearchOpen(true)}
+                title="Search for the lyrics on LRCLIB and Genius"
+              >
+                <Search className="h-3.5 w-3.5" /> Find lyrics
+              </button>
+            </div>
           </div>
           <textarea
             className="input min-h-[190px] resize-y !leading-relaxed"
@@ -487,6 +500,17 @@ export default function LeftPanel({
           <ListMusic className="h-3.5 w-3.5" /> All projects
         </button>
       </div>
+      <LyricsSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        initialTitle={title}
+        initialArtist={artist}
+        onUse={(text, meta) => {
+          setLyrics(text)
+          if (!title.trim() && meta.title) setTitle(meta.title)
+          if (!artist.trim() && meta.artist) setArtist(meta.artist)
+        }}
+      />
     </div>
   )
 }

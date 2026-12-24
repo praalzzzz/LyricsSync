@@ -175,4 +175,33 @@ export interface StorageInfo {
   }[]
 }
 
+export interface LyricsSearchItem {
+  source: 'lrclib' | 'genius'
+  id: string
+  title: string
+  artist: string
+  album?: string
+  duration?: number | null
+  has_synced?: boolean
+  instrumental?: boolean
+  thumbnail?: string
+  url?: string
+}
+
+export interface LyricsSearchResponse {
+  query: string
+  results: LyricsSearchItem[]
+  errors: Record<string, string>
+}
+
+export interface LyricsFetchResult {
+  source: string
+  id: string
+  title: string
+  artist: string
+  lyrics: string
+  synced_lyrics?: string | null
+  url?: string
+}
+
 export type PreviewStyle = 'spicy' | 'karaoke' | 'minimal' | 'cinematic'

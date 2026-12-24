@@ -30,6 +30,16 @@ def sorted_lines(result: dict) -> list[dict]:
     return sorted(lines, key=lambda l: _f(l.get("start")))
 
 
+def has_valid_time(ln: dict) -> bool:
+    st, en = _f(ln.get("start"), -1), _f(ln.get("end"), -1)
+    return st >= 0 and en > st
+
+
+def timed_lines(result: dict) -> list[dict]:
+    """Lines that can carry a real timestamp. Untimed lines are left out of timed formats."""
+    return [ln for ln in sorted_lines(result) if has_valid_time(ln)]
+
+
 def _safe_name(s: str, fallback: str) -> str:
     s = re.sub(r"[^\w\-. ]+", "", s or "", flags=re.UNICODE).strip().strip(".")
     return s or fallback
@@ -105,6 +115,7 @@ def validate(result: dict) -> dict[str, list[str]]:
         st, en = _f(ln.get("start"), -1), _f(ln.get("end"), -1)
         if st < 0 or en < 0 or en <= st:
             unsynced += 1
+            continue
         if duration and en > duration + 0.5:
             warnings.append(f"Line {i + 1} ends after the audio duration; it will be clamped.")
         if st < prev_end - 0.05:
@@ -117,11 +128,15 @@ def validate(result: dict) -> dict[str, list[str]]:
             elif we - ws > 20:
                 warnings.append(f"A word in line {i + 1} is longer than 20 seconds. Check the timing.")
     if unsynced:
-        errors.append(f"{unsynced} line(s) have no valid start/end time.")
+        warnings.append(
+            f"{unsynced} line(s) have no valid start/end time. They are left out of timed exports "
+            f"(LRC, Enhanced LRC, TTML, SRT, WebVTT) and kept in JSON and plain text. "
+            f"Run Auto Sync again to time them."
+        )
     if overlap:
         warnings.append(f"{overlap} line(s) start before the previous line ends.")
     if bad_words:
-        errors.append(f"{bad_words} word(s) have invalid start/end times.")
+        warnings.append(f"{bad_words} word(s) had invalid start/end times; they were repaired for export.")
     if reviewed:
         warnings.append(f"{reviewed} line(s) are marked for review (low confidence). Listen to them before using the file.")
     if any("timestamp" in (w.get("source") or "") for ln in lines for w in (ln.get("words") or [])):
@@ -131,7 +146,7 @@ def validate(result: dict) -> dict[str, list[str]]:
 
 # ------------------------------------------------------------------ exporters
 def to_lrc(result: dict, enhanced: bool = False) -> str:
-    lines = sorted_lines(result)
+    lines = timed_lines(result)
     out: list[str] = []
     if not enhanced:
         if result.get("title"):
@@ -154,14 +169,14 @@ def to_lrc(result: dict, enhanced: bool = False) -> str:
             continue
         parts = []
         for w in words:
-            parts.append(f"<{ts_lrc(_f(w.get('start'), st))}>{str(w['text'])}")
+            parts.append(f"<{ts_lrc(max(st, _f(w.get('start'), st)))}>{str(w['text'])}")
         parts.append(f"<{ts_lrc(en)}>")
         out.append(f"[{ts_lrc(st)}] " + " ".join(parts))
     return "\n".join(out) + "\n"
 
 
 def to_ttml(result: dict, timing: str = "Word") -> str:
-    lines = sorted_lines(result)
+    lines = timed_lines(result)
     lang = (result.get("language") or "en").split("-")[0] or "en"
     if not re.match(r"^[a-z]{2,3}$", lang):
         lang = "en"
@@ -225,8 +240,8 @@ def to_ttml(result: dict, timing: str = "Word") -> str:
                 continue
             spans = []
             for w in words:
-                ws = _f(w.get("start"), st)
-                we = max(_f(w.get("end"), ws + 0.02), ws + 0.001)
+                ws = max(st, min(en - 0.001, _f(w.get("start"), st)))
+                we = max(ws + 0.001, min(en, _f(w.get("end"), ws + 0.02)))
                 spans.append(f'<span begin="{ts_ttml(ws)}" end="{ts_ttml(we)}">{xml_escape(str(w["text"]))}</span>')
             out.append(p_open + " ".join(spans) + "</p>")
         out.append("    </div>")
@@ -236,7 +251,7 @@ def to_ttml(result: dict, timing: str = "Word") -> str:
 
 
 def to_srt(result: dict) -> str:
-    lines = sorted_lines(result)
+    lines = timed_lines(result)
     out: list[str] = []
     for i, ln in enumerate(lines, 1):
         st, en = _f(ln.get("start")), max(_f(ln.get("end")), _f(ln.get("start")) + 0.05)
@@ -248,7 +263,7 @@ def to_srt(result: dict) -> str:
 
 
 def to_vtt(result: dict) -> str:
-    lines = sorted_lines(result)
+    lines = timed_lines(result)
     out = ["WEBVTT", ""]
     for i, ln in enumerate(lines, 1):
         st, en = _f(ln.get("start")), max(_f(ln.get("end")), _f(ln.get("start")) + 0.05)
