@@ -27,4 +27,4 @@ if not exist "%ISCC%" (
 "%ISCC%" "installer\LuminaSync.iss"
 if errorlevel 1 ( echo Installer build failed. & exit /b 1 )
 echo.
-echo Done: installer\Output\LuminaSync-Setup-1.1.1.exe
+echo Done: installer\Output\LuminaSync-Setup-1.1.2.exe

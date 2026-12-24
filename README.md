@@ -22,7 +22,7 @@ Python 3.10+ is installed by the installer when it is missing. Node.js is not ne
 
 ### Install once
 
-Download **`LuminaSync-Setup-1.1.1.exe`** from the
+Download **`LuminaSync-Setup-1.1.2.exe`** from the
 [Releases page](https://github.com/praalzzzz/LyricsSync/releases) and double-click it.
 
 1. Choose the install folder (default: `%LOCALAPPDATA%\Programs\Lumina Sync`, no admin rights needed).
@@ -43,6 +43,9 @@ Open **Lumina Sync** from the Start Menu (or double-click `start.bat` in the ins
 - The server starts at **http://127.0.0.1:8000**.
 - Your default browser opens automatically after ~3 seconds.
 - Keep the console window open. Press `Ctrl+C` there to stop the server.
+- Your projects are stored in the `data` folder inside the install folder.
+  If that folder is read-only (for example, when installed in `C:\Program Files`),
+  they are stored in `%LOCALAPPDATA%\Lumina Sync\data` instead.
 - Uninstall from Windows Settings → Apps. Your `data` folder (projects) is kept.
 
 ### Run from the source code (optional)

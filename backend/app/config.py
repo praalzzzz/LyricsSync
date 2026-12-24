@@ -5,7 +5,25 @@ import os
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-DATA_DIR = Path(os.environ.get("LS_DATA_DIR", ROOT_DIR / "data")).resolve()
+
+
+def _writable_data_dir(root: Path) -> Path:
+    """Use <root>/data when it is writable. Else use the user profile (e.g. install in Program Files)."""
+    local = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    fallback = (Path(local) / "Lumina Sync" / "data") if local else (Path.home() / ".lumina-sync" / "data")
+    for candidate in (root / "data", fallback):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return candidate
+        except OSError:
+            continue
+    return fallback
+
+
+DATA_DIR = Path(os.environ.get("LS_DATA_DIR") or _writable_data_dir(ROOT_DIR)).resolve()
 PROJECTS_DIR = DATA_DIR / "projects"
 CACHE_DIR = DATA_DIR / "cache"
 DB_PATH = DATA_DIR / "projects.db"
