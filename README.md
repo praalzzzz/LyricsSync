@@ -22,7 +22,7 @@ Python 3.10+ is installed by the installer when it is missing. Node.js is not ne
 
 ### Install once
 
-Download **`LuminaSync-Setup-1.1.0.exe`** from the
+Download **`LuminaSync-Setup-1.1.1.exe`** from the
 [Releases page](https://github.com/praalzzzz/LyricsSync/releases) and double-click it.
 
 1. Choose the install folder (default: `%LOCALAPPDATA%\Programs\Lumina Sync`, no admin rights needed).

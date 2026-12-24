@@ -54,8 +54,38 @@ function Install-Python {
 }
 
 function Invoke-Native([string]$Exe, [string[]]$Arguments) {
-  & $Exe @Arguments
-  return $LASTEXITCODE
+  # Native tools write warnings to stderr. Keep them from stopping the script.
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    # Send output to the window so only the exit code is returned.
+    & $Exe @Arguments | Out-Host
+    return $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $old
+  }
+}
+
+function Invoke-Pip([string]$Python, [string[]]$PipArgs, [string]$What) {
+  # Try up to 3 times. First-run setup often fails on a short network error.
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    if ($attempt -gt 1) {
+      Write-Host "$What failed. Trying again ($attempt of 3)..." -ForegroundColor Yellow
+      Start-Sleep -Seconds (3 * $attempt)
+    }
+    $code = Invoke-Native $Python (@("-m", "pip") + $PipArgs)
+    if ($code -eq 0) { return $true }
+  }
+  return $false
+}
+
+function Repair-Pip([string]$Python) {
+  # Rebuild pip in the environment when the pip module is broken or missing.
+  $code = Invoke-Native $Python @("-m", "ensurepip", "--upgrade")
+  if ($code -ne 0) {
+    $code = Invoke-Native $Python @("-m", "ensurepip")
+  }
+  return ($code -eq 0)
 }
 
 try {
@@ -84,21 +114,40 @@ try {
   } else {
     Write-Host "Environment already exists."
   }
-  $code = Invoke-Native $venvPy @("-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel")
-  if ($code -ne 0) { throw "Could not update pip. Check your internet connection." }
+  $pipOk = Invoke-Pip $venvPy @("install", "--upgrade", "pip", "setuptools<82", "wheel") "Update pip"
+  if (-not $pipOk) {
+    Write-Host "Warning: pip could not be updated. Repairing pip and continuing..." -ForegroundColor Yellow
+    [void](Repair-Pip $venvPy)
+    $pipOk = Invoke-Pip $venvPy @("install", "--upgrade", "pip", "setuptools<82", "wheel") "Update pip"
+  }
+  if (-not $pipOk) {
+    Write-Host "Warning: pip update skipped. The setup will try to continue with the current pip." -ForegroundColor Yellow
+  }
+  $code = Invoke-Native $venvPy @("-m", "pip", "--version")
+  if ($code -ne 0) {
+    Write-Host "pip is broken in the local environment. Rebuilding the environment..." -ForegroundColor Yellow
+    [void](Repair-Pip $venvPy)
+    $code = Invoke-Native $venvPy @("-m", "pip", "--version")
+    if ($code -ne 0) {
+      Remove-Item -LiteralPath $venv -Recurse -Force -ErrorAction SilentlyContinue
+      $code = Invoke-Native $python @("-m", "venv", $venv)
+      if ($code -ne 0 -or -not (Test-Path -LiteralPath $venvPy)) { throw "Could not create the Python virtual environment." }
+      $pipOk = Invoke-Pip $venvPy @("install", "--upgrade", "pip", "setuptools<82", "wheel") "Update pip"
+    }
+  }
 
   Write-Step "[3/5] Installing PyTorch (CUDA build for NVIDIA GPUs; CPU fallback if it fails)"
-  $code = Invoke-Native $venvPy @("-m", "pip", "install", "torch", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128")
-  if ($code -ne 0) {
+  $ok = Invoke-Pip $venvPy @("install", "torch", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128") "PyTorch (CUDA build)"
+  if (-not $ok) {
     Write-Host "CUDA build failed. Installing the CPU build of PyTorch (slower, but works)..." -ForegroundColor Yellow
-    $code = Invoke-Native $venvPy @("-m", "pip", "install", "torch", "torchaudio")
-    if ($code -ne 0) { throw "PyTorch installation failed. Check your internet connection and run this installer again." }
+    $ok = Invoke-Pip $venvPy @("install", "torch", "torchaudio") "PyTorch (CPU build)"
+    if (-not $ok) { throw "PyTorch installation failed. Check your internet connection and run this installer again." }
   }
 
   Write-Step "[4/5] Installing backend packages (FastAPI, faster-whisper, transformers, Demucs)"
   $req = Join-Path $Root "backend\requirements.txt"
-  $code = Invoke-Native $venvPy @("-m", "pip", "install", "-r", $req)
-  if ($code -ne 0) { throw "Package installation failed. Check your internet connection and run this installer again." }
+  $ok = Invoke-Pip $venvPy @("install", "-r", $req) "Package installation"
+  if (-not $ok) { throw "Package installation failed. Check your internet connection and run this installer again." }
 
   Write-Step "[5/5] Checking FFmpeg"
   $ffmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue

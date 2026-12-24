@@ -2,7 +2,7 @@
 ; Build with: installer\build_installer.cmd  (or ISCC.exe installer\LuminaSync.iss)
 
 #define MyAppName "Lumina Sync"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.1.1"
 #define MyAppPublisher "praalzzzz"
 #define MyAppURL "https://github.com/praalzzzz/LyricsSync"
 #define MyAppExeName "start.bat"
