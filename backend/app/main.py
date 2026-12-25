@@ -20,11 +20,12 @@ from pydantic import BaseModel
 from . import db, exporters, lyrics as lyric_sources, pipeline, video
 from .audio import AudioError, ffmpeg_available, probe_info
 from .config import (
-    ALLOWED_AUDIO_EXTS, CACHE_DIR, DATA_DIR, MAX_UPLOAD_BYTES, PROJECTS_DIR, ROOT_DIR, STAGE_LABELS,
+    ALLOWED_AUDIO_EXTS, CACHE_DIR, DATA_DIR, EXTREME_MUMBLE_PRESET, MAX_UPLOAD_BYTES, PROJECTS_DIR, ROOT_DIR,
+    STAGE_LABELS,
 )
 from .jobs import jobs, update_job
 
-app = FastAPI(title="Lyrics Sync Studio API", version="1.0.0")
+app = FastAPI(title="Lyrics Sync Studio API", version="1.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:8000", "http://127.0.0.1:8000"],
@@ -63,11 +64,25 @@ def _opts_from_settings(overrides: dict[str, Any] | None = None) -> dict[str, An
         "quality": s.get("quality", "balanced"),
         "forced_alignment": bool(s.get("forced_alignment", True)),
         "align_model": s.get("align_model", "facebook/wav2vec2-base-960h"),
+        "preset": s.get("preset", "standard"),
+        "refine_model": s.get("refine_model", "facebook/wav2vec2-large-960h-lv60-self"),
+        "refine_passes": int(s.get("refine_passes", 1)),
+        "phonemes": bool(s.get("phonemes", True)),
+        "separate_model": s.get("separate_model", "htdemucs"),
         "low_confidence_threshold": float(s.get("low_confidence_threshold", 0.55)),
     }
     for k, v in (overrides or {}).items():
         if k in opts and v is not None:
             opts[k] = v
+    preset = str(opts.get("preset") or "standard")
+    if preset == "extreme_mumble":
+        # The preset defines model, separation, refinement and phoneme timing.
+        # Language and the review threshold still come from the user.
+        keep = {k: opts[k] for k in ("language", "low_confidence_threshold")}
+        opts.update(EXTREME_MUMBLE_PRESET)
+        opts.update(keep)
+    opts["preset"] = preset
+    opts["mumble_mode"] = preset == "extreme_mumble"
     return opts
 
 
@@ -89,7 +104,7 @@ def health() -> dict[str, Any]:
         "gpu": info,
         "demucs": info.get("demucs", False),
         "stages": STAGE_LABELS,
-        "version": "1.0.0",
+        "version": "1.2.0",
     }
 
 
@@ -253,6 +268,12 @@ class SyncRequest(BaseModel):
     forced_alignment: bool | None = None
     align_model: str | None = None
     low_confidence_threshold: float | None = None
+    preset: str | None = None
+    refine_model: str | None = None
+    refine_passes: int | None = None
+    phonemes: bool | None = None
+    separate_model: str | None = None
+    mumble_mode: bool | None = None
 
 
 @app.post("/api/projects/{pid}/sync")
@@ -270,7 +291,7 @@ def start_sync(pid: str, body: SyncRequest | None = None) -> dict[str, Any]:
             return {"job_id": j.id, "existing": True}
     overrides = body.model_dump(exclude_none=True) if body else {}
     opts = _resolve_quality_model(_opts_from_settings(overrides))
-    db.update_project(pid, status="syncing", error=None, settings_json={k: opts.get(k) for k in ("whisper_model", "use_gpu", "vocal_separation", "language", "quality", "forced_alignment", "align_model")})
+    db.update_project(pid, status="syncing", error=None, settings_json={k: opts.get(k) for k in ("whisper_model", "use_gpu", "vocal_separation", "language", "quality", "forced_alignment", "align_model", "preset")})
     job = jobs.create("sync", pid)
     update_job(job, stage="analyzing", label="Preparing", progress=0.0, message="Starting synchronization job")
 
@@ -322,6 +343,7 @@ class ExportRequest(BaseModel):
     format: str = "ttml"
     result: dict[str, Any] | None = None
     project_id: str | None = None
+    include_adlibs: bool = True
 
 
 @app.get("/api/export/formats")
@@ -338,9 +360,50 @@ def do_export(body: ExportRequest) -> dict[str, Any]:
     if not result:
         raise HTTPException(status_code=400, detail="No synchronized lyrics to export yet.")
     try:
-        return exporters.export_result(result, body.format)
+        return exporters.export_result(result, body.format, include_adlibs=body.include_adlibs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ------------------------------------------------------------------ section re-alignment (editor)
+class RealignRequest(BaseModel):
+    start_line: int
+    end_line: int
+    align_model: str | None = None
+
+
+@app.post("/api/projects/{pid}/realign")
+def realign_section(pid: str, body: RealignRequest) -> dict[str, Any]:
+    """Re-run CTC alignment for selected lines of an existing result (no full pipeline run)."""
+    from . import forced_align
+    from .audio import read_wav16k
+
+    p = _project_or_404(pid)
+    result = p.get("result")
+    if not result or not (result.get("lines") or []):
+        raise HTTPException(status_code=400, detail="Run Auto Sync Lyrics first.")
+    pdir = _project_dir(pid)
+    wav = pdir / "vocals16k.wav"
+    if not wav.exists():
+        wav = pdir / "analysis.wav"
+    if not wav.exists():
+        raise HTTPException(status_code=400, detail="The analysis audio for this project is missing. Run Auto Sync Lyrics again.")
+    s = db.load_settings()
+    try:
+        import torch
+        device = "cuda" if (s.get("use_gpu", True) and torch.cuda.is_available()) else "cpu"
+    except Exception:
+        device = "cpu"
+    audio = read_wav16k(str(wav))
+    model_id = body.align_model or str(s.get("align_model") or "facebook/wav2vec2-base-960h")
+    result = forced_align.refine_region(
+        result, audio, body.start_line, body.end_line,
+        model_id=model_id, device=device,
+        low_conf_threshold=float(s.get("low_confidence_threshold", 0.55)),
+        add_phonemes=bool(result.get("meta", {}).get("phonemes", True)) or bool(s.get("phonemes", True)),
+    )
+    db.update_project(pid, result_json=result)
+    return {"result": result, "note": result.get("meta", {}).get("realign_note")}
 
 
 # ------------------------------------------------------------------ project bundle import/export

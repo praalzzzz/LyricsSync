@@ -1,6 +1,7 @@
 """The synchronization pipeline: decode -> (separate) -> transcribe -> map -> forced-align -> finalize."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import importlib.util
 import json
@@ -21,7 +22,7 @@ from .jobs import Job, JobCancelled, check_cancel, update_job
 
 _whisper_cache: dict[tuple[str, str, str], Any] = {}
 # Bump when the alignment algorithm changes so old cached results are not reused.
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 _dll_ready = False
 
 
@@ -78,10 +79,11 @@ def _load_whisper(model_name: str, device: str, compute_type: str):
     return _whisper_cache[key]
 
 
-def _separate_vocals(wav_path: Path, out_root: Path, device: str, job: Job, cancel_event) -> Path:
+def _separate_vocals(wav_path: Path, out_root: Path, device: str, job: Job, cancel_event, model_name: str = "htdemucs") -> Path:
     """Run Demucs two-stem separation. Returns path to vocals.wav."""
+    model_name = model_name if model_name in ("htdemucs", "htdemucs_ft") else "htdemucs"
     cmd = [
-        sys.executable, "-m", "demucs", "--two-stems", "vocals", "-n", "htdemucs",
+        sys.executable, "-m", "demucs", "--two-stems", "vocals", "-n", model_name,
         "-d", device, "--out", str(out_root), str(wav_path),
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
@@ -112,17 +114,29 @@ def _separate_vocals(wav_path: Path, out_root: Path, device: str, job: Job, canc
     rc = proc.wait()
     if rc != 0:
         raise RuntimeError("Vocal separation failed (Demucs). " + " | ".join(tail[-6:]))
-    vocals = out_root / "htdemucs" / wav_path.stem / "vocals.wav"
+    vocals = out_root / model_name / wav_path.stem / "vocals.wav"
     if not vocals.exists():
         raise RuntimeError("Vocal separation finished but vocals.wav was not found.")
     return vocals
 
 
 def _cache_key(audio_hash: str, lyrics: str, options: dict[str, Any]) -> str:
-    relevant = {k: options.get(k) for k in ("whisper_model", "use_gpu", "vocal_separation", "language", "quality", "forced_alignment", "align_model")}
+    relevant = {k: options.get(k) for k in (
+        "whisper_model", "use_gpu", "vocal_separation", "language", "quality", "forced_alignment",
+        "align_model", "preset", "refine_model", "refine_passes", "phonemes", "separate_model", "mumble_mode",
+    )}
     relevant["pipeline_version"] = CACHE_VERSION
     raw = json.dumps({"a": audio_hash, "l": hashlib.sha256(lyrics.encode("utf-8")).hexdigest(), "o": relevant}, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _lyrics_prompt(lyrics_text: str, max_words: int = 40) -> str | None:
+    """First words of the pasted lyrics, used as a Whisper prompt to bias it toward the right words."""
+    words = [w for w in re.sub(r"\[[^\]]*\]", " ", lyrics_text or "").split() if any(ch.isalpha() for ch in w)]
+    if not words:
+        return None
+    snippet = " ".join(words[:max_words])
+    return snippet[:280] or None
 
 
 def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
@@ -195,7 +209,9 @@ def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict
                 sep_device = "cpu"
             else:
                 sep_device = "cuda"
-            vocals = _separate_vocals(wav16, sep_root, sep_device, job, job.cancel_event)
+            sep_model = str(options.get("separate_model") or "htdemucs")
+            update_job(job, message=f"Separating vocals with Demucs ({sep_model})")
+            vocals = _separate_vocals(wav16, sep_root, sep_device, job, job.cancel_event, sep_model)
             # Demucs writes 44.1 kHz stereo; convert to the 16 kHz mono analysis format
             analysis_audio_path = decode_to_wav16k(vocals, pdir / "vocals16k.wav", cancel=job.cancel_event)
             separated = True
@@ -206,7 +222,7 @@ def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict
             if device != "cpu":
                 update_job(job, message="GPU separation failed, retrying on CPU")
                 try:
-                    vocals = _separate_vocals(wav16, pdir / "separated", "cpu", job, job.cancel_event)
+                    vocals = _separate_vocals(wav16, pdir / "separated", "cpu", job, job.cancel_event, sep_model)
                     analysis_audio_path = decode_to_wav16k(vocals, pdir / "vocals16k.wav", cancel=job.cancel_event)
                     separated = True
                 except JobCancelled:
@@ -244,16 +260,26 @@ def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict
     # Pass the decoded float32 waveform directly: this avoids faster-whisper's own
     # decoder and keeps a single decoding path (FFmpeg -> 16 kHz mono).
     audio_input = read_wav16k(analysis_audio_path)
-    segments_iter, info_asr = model.transcribe(
-        audio_input,
+    mumble_mode = bool(options.get("mumble_mode")) or str(options.get("preset") or "") == "extreme_mumble"
+    asr_kwargs: dict[str, Any] = dict(
         language=lang_arg,
         beam_size=5,
         word_timestamps=True,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 200},
         condition_on_previous_text=False,
         temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
     )
+    prompt = _lyrics_prompt(lyrics_text)
+    if prompt:
+        asr_kwargs["initial_prompt"] = prompt
+    if mumble_mode:
+        # Extreme mumble rap: let Whisper hear everything, even low-confidence vocal sounds.
+        # The whole-song CTC aligner decides the final timings, so a rougher transcript is fine.
+        asr_kwargs["vad_filter"] = False
+        asr_kwargs["no_speech_threshold"] = 0.85
+    else:
+        asr_kwargs["vad_filter"] = True
+        asr_kwargs["vad_parameters"] = {"min_silence_duration_ms": 500, "speech_pad_ms": 200}
+    segments_iter, info_asr = model.transcribe(audio_input, **asr_kwargs)
     detected_lang = getattr(info_asr, "language", None) or (lang_arg or "en")
     seg_total = float(getattr(info_asr, "duration", None) or duration)
     segments: list[dict] = []
@@ -266,6 +292,17 @@ def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict
         pct = 30.0 + 25.0 * min(1.0, max(0.0, float(seg.end) / max(1.0, seg_total)))
         update_job(job, progress=round(pct, 1), message=f"Transcribed {len(segments)} vocal segments")
     check_cancel(job)
+    if mumble_mode:
+        # Free Whisper VRAM before the alignment models load (sequential model use).
+        _whisper_cache.pop((model_name, device, compute_type), None)
+        model = None
+        gc.collect()
+        try:
+            import torch
+            if device == "cuda":
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     if not segments:
         raise RuntimeError("Whisper found no vocals in the audio. Check the audio file or turn vocal separation on.")
 
@@ -318,10 +355,15 @@ def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict
             # update label for initial model load
             update_job(job, progress=72.0)
             from .forced_align import refine_with_forced_alignment
+            refine_passes = int(options.get("refine_passes") or 0)
+            refine_model = str(options.get("refine_model") or "") if refine_passes > 0 else None
             result = refine_with_forced_alignment(
                 result, audio_arr, model_id=align_model, device=device,
                 check_cancel=lambda: check_cancel(job), on_progress=on_fa_progress,
                 low_conf_threshold=low_conf,
+                refine_model=refine_model or None,
+                add_phonemes=bool(options.get("phonemes", False)),
+                mumble_mode=mumble_mode,
             )
             fa_used = bool(result["meta"].get("forced_alignment"))
             if result["meta"].get("forced_alignment_note"):
@@ -351,6 +393,8 @@ def run_sync(job: Job, project: dict[str, Any], options: dict[str, Any]) -> dict
         "created_at": time.time(),
         "cached": False,
         "vocal_segments": len(segments),
+        "preset": str(options.get("preset") or "standard"),
+        "mumble_mode": bool(mumble_mode),
     })
 
     # strip internal keys not meant for clients

@@ -43,6 +43,11 @@ DEFAULT_SETTINGS = {
     "quality": "balanced",             # fast | balanced | high | best
     "forced_alignment": True,          # wav2vec2 CTC refinement
     "align_model": "facebook/wav2vec2-base-960h",
+    "preset": "standard",               # standard | extreme_mumble
+    "refine_model": "facebook/wav2vec2-large-960h-lv60-self",  # second-pass model for hard lines
+    "refine_passes": 1,                 # automatic refinement passes (0-1)
+    "phonemes": True,                   # estimated phoneme timing per word
+    "separate_model": "htdemucs",       # htdemucs | htdemucs_ft (slower, cleaner)
     "default_export": "ttml",
     "default_style": "spicy",
     "animation_intensity": 1.0,
@@ -56,6 +61,20 @@ DEFAULT_SETTINGS = {
     "preview_bg": "aurora",
     "low_confidence_threshold": 0.55,
     "hf_endpoint": "",
+}
+
+# Preset: accuracy over speed for heavily slurred, autotuned or whispered rap.
+EXTREME_MUMBLE_PRESET = {
+    "preset": "extreme_mumble",
+    "whisper_model": "medium",
+    "vocal_separation": True,
+    "forced_alignment": True,
+    "align_model": "facebook/wav2vec2-base-960h",
+    "refine_model": "facebook/wav2vec2-large-960h-lv60-self",
+    "refine_passes": 1,
+    "phonemes": True,
+    "separate_model": "htdemucs",
+    "mumble_mode": True,
 }
 
 STAGE_LABELS = {

@@ -48,6 +48,23 @@ const LANGUAGES = [
   { value: 'hi', label: 'Hindi' }, { value: 'ar', label: 'Arabic' }, { value: 'tr', label: 'Turkish' },
 ]
 
+const PRESETS = [
+  { value: 'standard', label: 'Standard — balanced, faster' },
+  { value: 'extreme_mumble', label: 'Extreme Mumble Rap Mode — accuracy first, slower' },
+]
+
+const REFINE_MODELS = [
+  { value: '', label: 'Off — no second pass' },
+  { value: 'facebook/wav2vec2-large-960h-lv60-self', label: 'wav2vec2-large-960h-lv60-self — English, strong second opinion (≈1.2 GB)' },
+  { value: 'facebook/wav2vec2-base-960h', label: 'wav2vec2-base-960h — fast (≈360 MB)' },
+  { value: 'jonatasgrosman/wav2vec2-large-xlsr-53-english', label: 'xlsr-53-english — robust to accents (≈1.2 GB)' },
+]
+
+const SEPARATE_MODELS = [
+  { value: 'htdemucs', label: 'htdemucs — fast, good vocal isolation' },
+  { value: 'htdemucs_ft', label: 'htdemucs_ft — fine-tuned, cleaner vocals, about 4× slower' },
+]
+
 const QUALITY = [
   { value: 'fast', label: 'Fast — Whisper Base' },
   { value: 'balanced', label: 'Balanced — Whisper Small' },
@@ -134,6 +151,13 @@ export default function SettingsView() {
               </div>
             </header>
 
+            <Field
+              label="Processing preset"
+              hint="Extreme Mumble Rap Mode overrides the model, separation and alignment settings below for extremely slurred, autotuned or whispered rap."
+            >
+              <Select value={settings.preset || 'standard'} onChange={(v) => updateSettings({ preset: v })} options={PRESETS} />
+            </Field>
+
             <Field label="AI model (Whisper for vocals + word timing)" hint={`Auto uses Whisper "${autoModel}" for the current quality setting.`}>
               <Select value={modelValue} onChange={(v) => updateSettings({ whisper_model: v })} options={MODELS} />
             </Field>
@@ -178,7 +202,23 @@ export default function SettingsView() {
               <Field label="Alignment model">
                 <Select value={settings.align_model} onChange={(v) => updateSettings({ align_model: v })} options={ALIGN_MODELS} disabled={!settings.forced_alignment} />
               </Field>
+              <Field
+                label="Second-pass alignment model (hard sections)"
+                hint="Suspicious lines are re-aligned with this model and the better result is kept. One extra pass."
+              >
+                <Select value={settings.refine_model || ''} onChange={(v) => updateSettings({ refine_model: v })} options={REFINE_MODELS} disabled={!settings.forced_alignment} />
+              </Field>
+              <Toggle
+                checked={Boolean(settings.phonemes)}
+                onChange={(v) => updateSettings({ phonemes: v })}
+                label="Phoneme timing per word"
+                description="Adds estimated phoneme start/end times (CMU dictionary or letter-to-sound fallback) to each aligned word, for example in JSON export."
+              />
             </div>
+
+            <Field label="Vocal separation model" hint="Used when Vocal separation is on.">
+              <Select value={settings.separate_model || 'htdemucs'} onChange={(v) => updateSettings({ separate_model: v })} options={SEPARATE_MODELS} disabled={!health?.demucs} />
+            </Field>
 
             <Field label={`Low-confidence threshold — ${Math.round(settings.low_confidence_threshold * 100)}%`} hint="Lines below this confidence are flagged for optional review.">
               <input type="range" min={0.2} max={0.9} step={0.05} value={settings.low_confidence_threshold} onChange={(e) => updateSettings({ low_confidence_threshold: parseFloat(e.target.value) })} className="w-full" />

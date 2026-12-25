@@ -62,8 +62,13 @@ export const api = {
   cancelJob: (jobId: string) => request<{ ok: boolean; status: string }>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
   activeJob: (id: string) => request<{ job: JobInfo | null }>(`/projects/${id}/jobs/active`),
   exportFormats: () => request<ExportFormat[]>('/export/formats'),
-  exportLyrics: (format: string, result: SyncResult) =>
-    request<ExportResult>('/export', { method: 'POST', body: JSON.stringify({ format, result }) }),
+  exportLyrics: (format: string, result: SyncResult, includeAdlibs = true) =>
+    request<ExportResult>('/export', { method: 'POST', body: JSON.stringify({ format, result, include_adlibs: includeAdlibs }) }),
+  realignSection: (id: string, startLine: number, endLine: number) =>
+    request<{ result: SyncResult; note: string | null }>(`/projects/${id}/realign`, {
+      method: 'POST',
+      body: JSON.stringify({ start_line: startLine, end_line: endLine }),
+    }),
   bundleUrl: (id: string) => `${API}/projects/${id}/bundle`,
   importBundle: (bundle: unknown) =>
     request<Project>('/projects/import', { method: 'POST', body: JSON.stringify(bundle) }),

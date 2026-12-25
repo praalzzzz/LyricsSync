@@ -51,6 +51,19 @@ def is_nonlexical(norm: str) -> bool:
     return norm == ""
 
 
+def token_is_adlib_flags(tokens: list[str]) -> list[bool]:
+    """Flag tokens written inside parentheses as background / ad-lib vocals."""
+    flags: list[bool] = []
+    depth = 0
+    for tok in tokens:
+        opens = tok.count("(")
+        closes = tok.count(")")
+        before = depth
+        depth = max(0, depth + opens - closes)
+        flags.append(before > 0 or opens > 0)
+    return flags
+
+
 def parse_lyrics(text: str) -> list[dict]:
     """Parse plain lyrics into lines with word tokens. Section headers attach to the next line."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -76,7 +89,8 @@ def parse_lyrics(text: str) -> list[dict]:
         words = split_words(s)
         if not words:
             continue
-        lines.append({"text": s, "section": pending_section, "words": words})
+        flags = token_is_adlib_flags(words)
+        lines.append({"text": s, "section": pending_section, "words": words, "adlibs": flags})
         pending_section = None
     return lines
 
@@ -426,10 +440,11 @@ def build_result(
     line_word_refs: list[list[int]] = []  # per line: indices into timed array
     for li, line in enumerate(parsed):
         refs = []
+        flags = line.get("adlibs") or []
         for wi, wtxt in enumerate(line["words"]):
             norm = normalize(wtxt)
             refs.append(len(flat))
-            flat.append({"line": li, "word": wi, "text": wtxt, "norm": norm})
+            flat.append({"line": li, "word": wi, "text": wtxt, "norm": norm, "background": bool(flags[wi]) if wi < len(flags) else False})
         line_word_refs.append(refs)
 
     lex_idx = [k for k, f in enumerate(flat) if not is_nonlexical(f["norm"])]
@@ -494,13 +509,16 @@ def build_result(
         for k in line_word_refs[li]:
             t = timed[k]  # type: ignore[index]
             f = flat[k]
-            words_out.append({
+            word_doc = {
                 "text": f["text"],
                 "start": round(float(t["start"]), 3),
                 "end": round(float(t["end"]), 3),
                 "confidence": float(t["confidence"]),
                 "source": t["source"],
-            })
+            }
+            if f.get("background"):
+                word_doc["background"] = True
+            words_out.append(word_doc)
         # non-lexical tokens do not count against the line confidence
         lex_words = [w for w, k in zip(words_out, line_word_refs[li]) if not is_nonlexical(flat[k]["norm"])]
         if lex_words:

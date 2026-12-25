@@ -1,3 +1,9 @@
+export interface Phoneme {
+  phone: string
+  start: number
+  end: number
+}
+
 export interface Word {
   text: string
   start: number
@@ -5,6 +11,28 @@ export interface Word {
   confidence: number
   source?: string
   review?: boolean
+  background?: boolean
+  in_instrumental?: boolean
+  phonemes?: Phoneme[]
+  phoneme_source?: string
+}
+
+export interface QualityReport {
+  overall_confidence: number
+  high_sections: number
+  medium_sections: number
+  low_sections: number
+  unmatched_words: number
+  suspect_sections: { line: number; start: number; end: number; text: string; reasons: string[] }[]
+  missing_vocal_sections: { start: number; end: number; duration: number }[]
+  note?: string
+}
+
+export interface RefinementInfo {
+  model?: string | null
+  checked?: number
+  improved?: number
+  note?: string | null
 }
 
 export interface LyricLine {
@@ -33,6 +61,13 @@ export interface ResultMeta {
   forced_aligned_lines?: number
   forced_aligned_words?: number
   align_model?: string
+  alignment_mode?: string
+  preset?: string
+  mumble_mode?: boolean
+  phonemes?: boolean
+  refinement?: RefinementInfo | null
+  quality?: QualityReport
+  realign_note?: string
   whisper_model?: string
   device?: string
   separation?: boolean
@@ -112,6 +147,11 @@ export interface Settings {
   quality: string
   forced_alignment: boolean
   align_model: string
+  preset: string
+  refine_model: string
+  refine_passes: number
+  phonemes: boolean
+  separate_model: string
   default_export: string
   default_style: string
   animation_intensity: number

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   FileText,
   Film,
+  Flame,
   FolderOpen,
   ListMusic,
   Music2,
@@ -19,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, uploadAudio } from '../api'
 import { useStudio } from '../store'
 import { fmtBytes, fmtTime, pluralize } from '../lib/format'
+import type { QualityReport as QualityReportData, RefinementInfo } from '../types'
 import LyricsSearchModal from './LyricsSearchModal'
 import { Field, Select, Spinner, Toggle } from './ui'
 
@@ -86,6 +88,7 @@ export default function LeftPanel({
   const [separation, setSeparation] = useState(false)
   const [language, setLanguage] = useState('en')
   const [forcedAlign, setForcedAlign] = useState(true)
+  const [mumbleMode, setMumbleMode] = useState(false)
 
   useEffect(() => {
     if (settings) {
@@ -94,6 +97,7 @@ export default function LeftPanel({
       setSeparation(settings.vocal_separation)
       setLanguage(settings.language)
       setForcedAlign(settings.forced_alignment)
+      setMumbleMode(settings.preset === 'extreme_mumble')
     }
     // only on first settings load
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -196,12 +200,19 @@ export default function LeftPanel({
   const canSync = project.has_audio && lyrics.trim().length > 0 && !syncing
 
   const runSync = () => {
+    if (mumbleMode) {
+      // Extreme Mumble Rap Mode: the server preset picks model, separation, two alignment
+      // models and phoneme timing. Only language and GPU choice come from this panel.
+      void startSync({ preset: 'extreme_mumble', language, use_gpu: useGpu })
+      return
+    }
     const overrides: Record<string, unknown> = {
       whisper_model: model,
       use_gpu: useGpu,
       vocal_separation: separation,
       language,
       forced_alignment: forcedAlign,
+      preset: 'standard',
     }
     if (model !== 'auto' && settings) overrides.quality = settings.quality
     void startSync(overrides)
@@ -357,6 +368,33 @@ export default function LeftPanel({
           </p>
         </section>
 
+        {/* Extreme Mumble Rap Mode */}
+        <section
+          className={`relative overflow-hidden rounded-2xl border p-3.5 transition ${
+            mumbleMode
+              ? 'border-fuchsia-500/40 bg-gradient-to-br from-fuchsia-500/[0.14] via-violet-500/[0.08] to-amber-500/[0.06]'
+              : 'border-white/[0.06] bg-white/[0.02]'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                mumbleMode ? 'bg-fuchsia-500/25 text-fuchsia-200' : 'bg-white/[0.05] text-zinc-400'
+              }`}
+            >
+              <Flame className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <Toggle
+                checked={mumbleMode}
+                onChange={setMumbleMode}
+                label="Extreme Mumble Rap Mode"
+                description="For slurred, autotuned or whispered rap. Separates vocals, uses Whisper medium, aligns the whole song with two audio models, aligns ad-libs separately and adds phoneme timing. Slower, accuracy first."
+              />
+            </div>
+          </div>
+        </section>
+
         {/* Sync settings */}
         <section className="space-y-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
           <button className="flex w-full items-center justify-between" onClick={() => setShowSyncOpts((v) => !v)}>
@@ -441,7 +479,13 @@ export default function LeftPanel({
                   <span className="chip border border-white/10 bg-white/[0.04] text-zinc-400">Transcript timing</span>
                 )}
                 {res.meta.cached && <span className="chip border border-sky-500/20 bg-sky-500/10 text-sky-300">Cached</span>}
+                {res.meta.preset === 'extreme_mumble' && (
+                  <span className="chip border border-fuchsia-500/25 bg-fuchsia-500/10 text-fuchsia-200">
+                    <Flame className="h-3 w-3" /> Mumble rap mode
+                  </span>
+                )}
               </div>
+              {res.meta.quality && <QualityReport quality={res.meta.quality} refinement={res.meta.refinement} />}
               <div className="mt-3 grid grid-cols-3 gap-2">
                 <button className="btn-ghost !px-2 !py-2 text-xs" onClick={onOpenEditor}>
                   <Pencil className="h-3.5 w-3.5" /> Edit
@@ -500,7 +544,7 @@ export default function LeftPanel({
           <ListMusic className="h-3.5 w-3.5" /> All projects
         </button>
       </div>
-      <LyricsSearchModal
+            <LyricsSearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         initialTitle={title}
@@ -511,6 +555,62 @@ export default function LeftPanel({
           if (!artist.trim() && meta.artist) setArtist(meta.artist)
         }}
       />
+    </div>
+  )
+
+}
+
+function QualityReport({ quality, refinement }: { quality?: QualityReportData; refinement?: RefinementInfo | null }) {
+  if (!quality) return null
+  const pct = Math.round((quality.overall_confidence ?? 0) * 100)
+  return (
+    <div className="mt-3 space-y-2 rounded-xl border border-white/[0.06] bg-black/20 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-zinc-300">Alignment quality report</span>
+        <span className="font-mono text-[11px] text-zinc-400">overall {pct}%</span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-400 transition-all"
+          style={{ width: `${Math.max(3, Math.min(100, pct))}%` }}
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-1.5 text-[10px] text-zinc-400">
+        <span><span className="font-semibold text-emerald-300">{quality.high_sections}</span> high-confidence</span>
+        <span><span className="font-semibold text-sky-300">{quality.medium_sections}</span> medium-confidence</span>
+        <span><span className="font-semibold text-amber-300">{quality.low_sections}</span> low-confidence</span>
+        <span><span className="font-semibold text-rose-300">{quality.unmatched_words}</span> unmatched words</span>
+      </div>
+      {quality.missing_vocal_sections?.length > 0 && (
+        <div className="text-[10px] leading-relaxed text-zinc-400">
+          <span className="font-medium text-zinc-300">Vocal activity without timed lyrics:</span>{' '}
+          {quality.missing_vocal_sections.slice(0, 4).map((g, i) => (
+            <span key={i} className="font-mono text-zinc-400">{i > 0 ? ', ' : ''}{fmtTime(g.start)}–{fmtTime(g.end)}</span>
+          ))}
+        </div>
+      )}
+      {quality.suspect_sections?.length > 0 && (
+        <details className="text-[10px] text-zinc-400">
+          <summary className="cursor-pointer select-none text-zinc-400 hover:text-zinc-200">
+            Sections to check: {quality.suspect_sections.length}
+          </summary>
+          <ul className="mt-1.5 max-h-28 space-y-1 overflow-y-auto pr-1">
+            {quality.suspect_sections.slice(0, 8).map((s, i) => (
+              <li key={i} className="rounded-lg bg-white/[0.03] px-2 py-1">
+                <span className="font-mono text-zinc-300">L{s.line} · {fmtTime(s.start)}–{fmtTime(s.end)}</span>
+                <span className="block truncate text-zinc-500">{s.text}</span>
+                <span className="block text-amber-300/80">{s.reasons.join('; ')}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {refinement && (refinement.checked ?? 0) > 0 && (
+        <p className="text-[10px] leading-relaxed text-zinc-500">
+          Second-pass alignment model checked {refinement.checked} hard section{refinement.checked === 1 ? '' : 's'} and improved {refinement.improved}.
+        </p>
+      )}
+      {quality.note && <p className="text-[10px] leading-relaxed text-zinc-600">{quality.note}</p>}
     </div>
   )
 }

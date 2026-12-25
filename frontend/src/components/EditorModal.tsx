@@ -7,6 +7,8 @@ import {
   ChevronUp,
   Play,
   Redo2,
+  RefreshCw,
+  Repeat,
   Save,
   Scissors,
   Search,
@@ -15,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api } from '../api'
 import { engine } from '../audioEngine'
 import { confidenceTone, fmtTime, pluralize } from '../lib/format'
 import {
@@ -31,7 +34,7 @@ import {
   updateWordTime,
 } from '../lib/editorOps'
 import { useStudio } from '../store'
-import type { SyncResult } from '../types'
+import type { LyricLine, SyncResult } from '../types'
 import { Modal, Spinner, Toggle } from './ui'
 
 export default function EditorModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -44,6 +47,9 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
   const [lowOnly, setLowOnly] = useState(false)
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'dirty'>('saved')
   const [lineTextDraft, setLineTextDraft] = useState('')
+  const [loop, setLoop] = useState(false)
+  const [realignBusy, setRealignBusy] = useState(false)
+  const [realignNote, setRealignNote] = useState<string | null>(null)
   const saveTimer = useRef<number | null>(null)
   const playTimer = useRef<number | null>(null)
   const dirtyRef = useRef(false)
@@ -131,6 +137,21 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
     })
   }, [scheduleSave])
 
+  // Loop the selected line while playing
+  const lineStartRef = useRef(0)
+  const lineEndRef = useRef(0)
+  lineStartRef.current = result?.lines?.[Math.min(selected, Math.max(0, (result?.lines?.length || 1) - 1))]?.start ?? 0
+  lineEndRef.current = result?.lines?.[Math.min(selected, Math.max(0, (result?.lines?.length || 1) - 1))]?.end ?? 0
+  useEffect(() => {
+    if (!open || !loop) return
+    const id = window.setInterval(() => {
+      if (engine.playing && lineEndRef.current > lineStartRef.current && engine.getTime() >= lineEndRef.current - 0.02) {
+        engine.seek(lineStartRef.current, true)
+      }
+    }, 50)
+    return () => window.clearInterval(id)
+  }, [open, loop])
+
   // Keyboard shortcuts inside editor
   useEffect(() => {
     if (!open) return
@@ -190,8 +211,25 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
 
   const selectLine = (i: number) => {
     setSelected(i)
+    setRealignNote(null)
     const ln = lines[i]
     if (ln) engine.seek(Math.max(0, ln.start - 0.1))
+  }
+
+  const realignLine = async () => {
+    if (!project || !line || realignBusy) return
+    setRealignBusy(true)
+    setRealignNote(null)
+    try {
+      const res = await api.realignSection(project.id, sel, sel)
+      apply(() => res.result)
+      setRealignNote(res.note || 'Line re-aligned from the audio.')
+      toast(res.note || 'Line re-aligned', res.note && /unavailable|too much|could not|unreliable|kept|at most/i.test(res.note) ? 'error' : 'success')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Re-align failed', 'error')
+    } finally {
+      setRealignBusy(false)
+    }
   }
 
   const tonemap = confidenceTone(line?.confidence)
@@ -308,9 +346,36 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button className="btn-ghost !px-2.5 !py-1.5 !text-xs" onClick={() => playRange(line.start, line.end)}>
                       <Play className="h-3.5 w-3.5" /> Replay line
+                    </button>
+                    <button
+                      className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] transition ${
+                        loop ? 'border-accent/50 bg-accent/[0.15] text-white' : 'border-white/[0.07] text-zinc-300 hover:border-accent/40 hover:text-white'
+                      }`}
+                      onClick={() => setLoop((v) => !v)}
+                      title="Loop this line while playing"
+                    >
+                      <Repeat className="h-3 w-3" /> Loop
+                    </button>
+                    {[0.5, 0.75, 1].map((r) => (
+                      <button
+                        key={r}
+                        className="rounded-lg border border-white/[0.07] px-1.5 py-1.5 text-[10px] text-zinc-300 transition hover:border-accent/40 hover:text-white"
+                        onClick={() => engine.setRate(r)}
+                        title="Playback speed without changing pitch"
+                      >
+                        {r}×
+                      </button>
+                    ))}
+                    <button
+                      className="btn-ghost !px-2.5 !py-1.5 !text-xs"
+                      onClick={() => void realignLine()}
+                      disabled={realignBusy}
+                      title="Run forced alignment on this line again"
+                    >
+                      {realignBusy ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />} Re-align line
                     </button>
                     <button
                       className="btn-ghost !px-2.5 !py-1.5 !text-xs"
@@ -378,6 +443,21 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
                   ))}
                 </div>
 
+                {/* Draggable word timeline */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-400">Word timeline</span>
+                    <span className="text-[10px] text-zinc-500">Drag the handles to move a word boundary</span>
+                  </div>
+                  <WordTimeline
+                    line={line}
+                    onBoundary={(wi, t) =>
+                      apply((r) => updateWordTime(updateWordTime(r, sel, wi - 1, 'end', t), sel, wi, 'start', t))
+                    }
+                  />
+                  {realignNote && <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-400">{realignNote}</p>}
+                </div>
+
                 {/* Words */}
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
@@ -438,10 +518,30 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
                             </button>
                             <span className={`chip border !px-1.5 !py-0.5 !text-[10px] ${tone.cls}`}>{tone.label}</span>
                           </div>
-                          <div className="mt-1 flex items-center gap-1.5 pl-0.5 text-[10px] text-zinc-600">
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-0.5 text-[10px] text-zinc-600">
                             <span className="font-mono">{(w.end - w.start).toFixed(2)}s</span>
                             {w.source && <span>· {w.source}</span>}
+                            {w.background && (
+                              <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-medium text-fuchsia-200">ad-lib / background</span>
+                            )}
+                            {w.in_instrumental && (
+                              <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-medium text-rose-200">no vocal energy</span>
+                            )}
                           </div>
+                          {w.phonemes && w.phonemes.length > 0 && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1 pl-0.5">
+                              {w.phonemes.map((p, pi) => (
+                                <span
+                                  key={pi}
+                                  title={`${p.phone}  ${p.start.toFixed(2)}–${p.end.toFixed(2)} s`}
+                                  className="rounded bg-white/[0.05] px-1 py-0.5 font-mono text-[9px] text-zinc-400"
+                                >
+                                  {p.phone}
+                                </span>
+                              ))}
+                              <span className="text-[9px] text-zinc-600">{w.phoneme_source === 'cmudict' ? 'CMU dictionary' : 'estimated'}</span>
+                            </div>
+                          )}
                         </div>
                       )
                     })}
@@ -453,6 +553,97 @@ export default function EditorModal({ open, onClose }: { open: boolean; onClose:
         </div>
       )}
     </Modal>
+  )
+}
+
+function WordTimeline({ line, onBoundary }: { line: LyricLine; onBoundary: (wordIndex: number, time: number) => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [drag, setDrag] = useState<{ index: number; time: number } | null>(null)
+  const words = line.words || []
+  const span = Math.max(0.05, line.end - line.start)
+  const clampT = (t: number) => Math.max(line.start, Math.min(line.end, t))
+  const xOf = (t: number) => Math.max(0, Math.min(1, (t - line.start) / span)) * 100
+  const timeAt = (clientX: number) => {
+    const rect = ref.current?.getBoundingClientRect()
+    if (!rect || rect.width <= 0) return line.start
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    return Math.round(clampT(line.start + ratio * span) * 100) / 100
+  }
+  return (
+    <div className="space-y-1.5">
+      <div
+        ref={ref}
+        className="relative h-11 touch-none select-none overflow-hidden rounded-xl border border-white/[0.06] bg-black/30"
+        onPointerMove={(e) => drag && setDrag({ ...drag, time: timeAt(e.clientX) })}
+        onPointerUp={() => {
+          if (!drag) return
+          const i = drag.index
+          const minT = Math.max(words[i - 1].start + 0.02, line.start)
+          const maxT = Math.min(words[i].end - 0.02, line.end)
+          const t = Math.round(Math.max(minT, Math.min(maxT, drag.time)) * 100) / 100
+          setDrag(null)
+          if (Math.abs(t - words[i].start) > 0.005) onBoundary(i, t)
+        }}
+        onPointerLeave={() => drag && setDrag(null)}
+      >
+        {words.map((w, wi) => {
+          const ws = wi === drag?.index ? drag.time : w.start
+          const we = wi + 1 === drag?.index && drag ? drag.time : w.end
+          const left = xOf(Math.min(ws, we))
+          const width = Math.max(0.4, xOf(Math.max(ws, we)) - left)
+          const tone = w.confidence >= 0.75 ? 'bg-violet-400/60' : w.confidence >= 0.5 ? 'bg-violet-400/35' : 'bg-amber-400/35'
+          return (
+            <div
+              key={wi}
+              title={`${w.text} · ${w.start.toFixed(2)}–${w.end.toFixed(2)} s`}
+              className={`absolute inset-y-1 flex items-center justify-center overflow-hidden rounded-md px-1 text-[9px] font-medium text-white/90 ring-1 ring-white/[0.06] ${tone} ${w.background ? '!bg-fuchsia-400/40' : ''}`}
+              style={{ left: `${left}%`, width: `${width}%` }}
+            >
+              <span className="truncate">{w.text}</span>
+            </div>
+          )
+        })}
+        {words.slice(1).map((w, k) => {
+          const wi = k + 1
+          const t = drag?.index === wi ? drag.time : w.start
+          return (
+            <div
+              key={`h${wi}`}
+              role="slider"
+              aria-label={`Boundary before ${w.text}`}
+              aria-valuemin={line.start}
+              aria-valuemax={line.end}
+              aria-valuenow={Number(t.toFixed(2))}
+              tabIndex={0}
+              title={`Drag boundary before "${w.text}" (${t.toFixed(2)} s)`}
+              onPointerDown={(e) => {
+                e.preventDefault()
+                ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+                setDrag({ index: wi, time: t })
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+                e.preventDefault()
+                const step = (e.shiftKey ? 0.1 : 0.01) * (e.key === 'ArrowLeft' ? -1 : 1)
+                const minT = Math.max(words[wi - 1].start + 0.02, line.start)
+                const maxT = Math.min(words[wi].end - 0.02, line.end)
+                const nt = Math.round(Math.max(minT, Math.min(maxT, t + step)) * 100) / 100
+                if (Math.abs(nt - t) > 0.001) onBoundary(wi, nt)
+              }}
+              className="absolute inset-y-0 z-10 w-2 -translate-x-1/2 cursor-ew-resize"
+              style={{ left: `${xOf(t)}%` }}
+            >
+              <span className={`absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 rounded-full ${drag?.index === wi ? 'bg-white shadow-[0_0_10px_rgba(255,255,255,0.8)]' : 'bg-white/60'}`} />
+            </div>
+          )
+        })}
+      </div>
+      <div className="flex justify-between font-mono text-[9px] text-zinc-600">
+        <span>{line.start.toFixed(2)} s</span>
+        <span>{drag ? `${drag.time.toFixed(2)} s` : ''}</span>
+        <span>{line.end.toFixed(2)} s</span>
+      </div>
+    </div>
   )
 }
 

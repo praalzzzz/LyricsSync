@@ -40,6 +40,33 @@ def timed_lines(result: dict) -> list[dict]:
     return [ln for ln in sorted_lines(result) if has_valid_time(ln)]
 
 
+_PAREN_RE = re.compile(r"\([^()]*\)")
+
+
+def strip_adlib_text(text: str) -> str:
+    """Remove parenthetical ad-lib parts from a line of text."""
+    return re.sub(r"\s{2,}", " ", _PAREN_RE.sub(" ", text or "")).strip()
+
+
+def _clean_bg_text(text: str) -> str:
+    return re.sub(r"[()]", "", str(text or "")).strip()
+
+
+def prepared_lines(result: dict, include_adlibs: bool = True) -> list[dict]:
+    """Timed lines for export. With include_adlibs=False, background (parenthetical) words are removed."""
+    lines = timed_lines(result)
+    if include_adlibs:
+        return lines
+    out: list[dict] = []
+    for ln in lines:
+        words = [w for w in (ln.get("words") or []) if not w.get("background")]
+        text = strip_adlib_text(str(ln.get("text", "")))
+        if not words and not text:
+            continue
+        out.append({**ln, "text": text, "words": words})
+    return out
+
+
 def _safe_name(s: str, fallback: str) -> str:
     s = re.sub(r"[^\w\-. ]+", "", s or "", flags=re.UNICODE).strip().strip(".")
     return s or fallback
@@ -145,8 +172,8 @@ def validate(result: dict) -> dict[str, list[str]]:
 
 
 # ------------------------------------------------------------------ exporters
-def to_lrc(result: dict, enhanced: bool = False) -> str:
-    lines = timed_lines(result)
+def to_lrc(result: dict, enhanced: bool = False, include_adlibs: bool = True) -> str:
+    lines = prepared_lines(result, include_adlibs)
     out: list[str] = []
     if not enhanced:
         if result.get("title"):
@@ -175,8 +202,8 @@ def to_lrc(result: dict, enhanced: bool = False) -> str:
     return "\n".join(out) + "\n"
 
 
-def to_ttml(result: dict, timing: str = "Word") -> str:
-    lines = timed_lines(result)
+def to_ttml(result: dict, timing: str = "Word", include_adlibs: bool = True) -> str:
+    lines = prepared_lines(result, include_adlibs)
     lang = (result.get("language") or "en").split("-")[0] or "en"
     if not re.match(r"^[a-z]{2,3}$", lang):
         lang = "en"
@@ -238,20 +265,37 @@ def to_ttml(result: dict, timing: str = "Word") -> str:
             if not words:
                 out.append(p_open + xml_escape(str(ln.get("text", "")).strip()) + "</p>")
                 continue
-            spans = []
-            for w in words:
+            def span_for(w: dict) -> str:
                 ws = max(st, min(en - 0.001, _f(w.get("start"), st)))
                 we = max(ws + 0.001, min(en, _f(w.get("end"), ws + 0.02)))
-                spans.append(f'<span begin="{ts_ttml(ws)}" end="{ts_ttml(we)}">{xml_escape(str(w["text"]))}</span>')
-            out.append(p_open + " ".join(spans) + "</p>")
+                label = _clean_bg_text(w["text"]) if w.get("background") else str(w["text"])
+                if not label:
+                    label = str(w["text"])
+                return f'<span begin="{ts_ttml(ws)}" end="{ts_ttml(we)}">{xml_escape(label)}</span>'
+
+            main_words = [w for w in words if not w.get("background")]
+            bg_words = [w for w in words if w.get("background")]
+            parts = [span_for(w) for w in main_words]
+            if bg_words:
+                # Apple Music / Spicy Lyrics background vocal format: outer x-bg span (no timing)
+                # around timed inner spans; placed first when it starts before the main vocals.
+                bg_inner = " ".join(span_for(w) for w in bg_words)
+                bg_block = f'<span ttm:role="x-bg">{bg_inner}</span>'
+                main_start = _f(main_words[0].get("start"), st) if main_words else en
+                bg_start = _f(bg_words[0].get("start"), st)
+                if bg_start < main_start - 0.005:
+                    parts.insert(0, bg_block)
+                else:
+                    parts.append(bg_block)
+            out.append(p_open + " ".join(parts) + "</p>")
         out.append("    </div>")
     out.append("  </body>")
     out.append("</tt>")
     return "\n".join(out) + "\n"
 
 
-def to_srt(result: dict) -> str:
-    lines = timed_lines(result)
+def to_srt(result: dict, include_adlibs: bool = True) -> str:
+    lines = prepared_lines(result, include_adlibs)
     out: list[str] = []
     for i, ln in enumerate(lines, 1):
         st, en = _f(ln.get("start")), max(_f(ln.get("end")), _f(ln.get("start")) + 0.05)
@@ -262,8 +306,8 @@ def to_srt(result: dict) -> str:
     return "\n".join(out)
 
 
-def to_vtt(result: dict) -> str:
-    lines = timed_lines(result)
+def to_vtt(result: dict, include_adlibs: bool = True) -> str:
+    lines = prepared_lines(result, include_adlibs)
     out = ["WEBVTT", ""]
     for i, ln in enumerate(lines, 1):
         st, en = _f(ln.get("start")), max(_f(ln.get("end")), _f(ln.get("start")) + 0.05)
@@ -289,38 +333,43 @@ def to_json(result: dict) -> str:
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-def to_txt(result: dict) -> str:
+def to_txt(result: dict, include_adlibs: bool = True) -> str:
     out: list[str] = []
     last_section = object()
     for ln in sorted_lines(result):
         sec = ln.get("section")
+        text = str(ln.get("text", "")).strip()
+        if not include_adlibs:
+            text = strip_adlib_text(text)
+            if not text:
+                continue
         if sec and sec != last_section:
             out.append(f"[{sec}]")
-        out.append(str(ln.get("text", "")).strip())
+        out.append(text)
         last_section = sec
     return "\n".join(out) + "\n"
 
 
-def export_result(result: dict, fmt: str) -> dict[str, Any]:
+def export_result(result: dict, fmt: str, include_adlibs: bool = True) -> dict[str, Any]:
     if fmt not in FORMATS:
         raise ValueError(f"Unknown export format: {fmt}")
     validation = validate(result)
     if fmt == "lrc":
-        content = to_lrc(result, enhanced=False)
+        content = to_lrc(result, enhanced=False, include_adlibs=include_adlibs)
     elif fmt == "elrc":
-        content = to_lrc(result, enhanced=True)
+        content = to_lrc(result, enhanced=True, include_adlibs=include_adlibs)
     elif fmt == "ttml":
-        content = to_ttml(result, timing="Word")
+        content = to_ttml(result, timing="Word", include_adlibs=include_adlibs)
     elif fmt == "ttml-line":
-        content = to_ttml(result, timing="Line")
+        content = to_ttml(result, timing="Line", include_adlibs=include_adlibs)
     elif fmt == "json":
         content = to_json(result)
     elif fmt == "srt":
-        content = to_srt(result)
+        content = to_srt(result, include_adlibs=include_adlibs)
     elif fmt == "vtt":
-        content = to_vtt(result)
+        content = to_vtt(result, include_adlibs=include_adlibs)
     elif fmt == "txt":
-        content = to_txt(result)
+        content = to_txt(result, include_adlibs=include_adlibs)
     else:  # pragma: no cover
         raise ValueError(fmt)
     return {

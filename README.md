@@ -22,7 +22,7 @@ Python 3.10+ is installed by the installer when it is missing. Node.js is not ne
 
 ### Install once
 
-Download **`LuminaSync-Setup-1.1.3.exe`** from the
+Download **`LuminaSync-Setup-1.2.0.exe`** from the
 [Releases page](https://github.com/praalzzzz/LyricsSync/releases) and double-click it.
 
 1. Choose the install folder (default: `%LOCALAPPDATA%\Programs\Lumina Sync`, no admin rights needed).
@@ -62,6 +62,7 @@ The first run downloads two open-source models and caches them:
 |---|---|---|
 | Whisper `small` (faster-whisper / CTranslate2) | ≈ 480 MB | Finds sung word positions and vocal segments |
 | `facebook/wav2vec2-base-960h` | ≈ 360 MB | CTC forced alignment for precise word boundaries |
+| `facebook/wav2vec2-large-960h-lv60-self` | ≈ 1.2 GB | Second-pass alignment model for hard sections |
 
 Later runs reuse them. On an RTX 3060 the pipeline itself is fast (a full song takes roughly
 10–40 seconds depending on model, separation and forced alignment).
@@ -138,16 +139,35 @@ The pasted lyrics are always the **source of truth**. Whisper is never allowed t
    their aligned neighbours and flagged as low confidence.
 5. **Whole-song CTC forced alignment** — a `wav2vec2` CTC model (WhisperX-style) runs over the
    whole vocal track once. One Viterbi pass over all emission frames aligns the **characters of
-   all your lyric words** directly to the audio and gives exact word starts/ends and a
-   confidence score. This does not depend on Whisper hearing the words correctly, so heavily
-   mumbled or slurred rap stays in time instead of stretching lines over silent gaps. Words
-   that could not be placed fall back to the gap between their neighbours and are marked
-   **for review**. If the whole-song pass is not possible (for example a very long song), the
-   app falls back to aligning each line in its own window. The result panel shows
-   **% words aligned** — the share of lyric words that got their time from the audio.
-6. **Post-processing** — monotonic, clamped timestamps; line start/end derived from words;
-   per-word and per-line confidence; lines under the threshold (default 55 %) or with many
-   interpolated words are marked **for review** so the app never pretends uncertain timing is exact.
+   all your lyric words** directly to the audio and gives word starts/ends and a confidence
+   score. This does not depend on Whisper hearing the words correctly, so heavily mumbled or
+   slurred rap stays in time instead of stretching lines over silent gaps. If the whole-song
+   pass is not possible (for example a very long song), the app falls back to aligning each
+   line in its own window. The result panel shows **% words aligned** — the share of lyric
+   words that got their time from the audio.
+6. **Ad-libs and background vocals** — words written in parentheses, like `(Yeah)`, are marked
+   as background words. The whole-song pass times them in order with the other words. Then a
+   separate local CTC alignment is tried for each ad-lib group and kept only when it is a
+   clearly better acoustic match and still fits between its neighbours, so ad-libs never push
+   the main lyric out of time. Exports can include or leave out ad-libs; TTML marks them with
+   `<span ttm:role="x-bg">` (Apple Music / Spicy Lyrics background-vocal format).
+7. **Automatic refinement pass** — lines with low confidence, interpolated words, words with
+   no vocal energy under them, or very long durations are collected (up to 60 lines). Each one
+   is aligned again with the second-pass model (`wav2vec2-large-960h-lv60-self` by default) on
+   a short window around the line. The new candidate is accepted only when it is a clearly
+   better acoustic match and stays inside the neighbouring lines. One pass only; the result
+   reports how many lines were checked and improved.
+8. **Phoneme timing** — for every aligned word the app looks up ARPAbet phonemes (CMU
+   pronouncing dictionary, with a letter-to-sound fallback for slang and names not in the
+   dictionary) and splits the word duration over them by typical phone lengths. Phoneme times
+   are named **estimated** because they are derived from the word timing, not from a phone
+   acoustic model.
+9. **Post-processing and quality report** — monotonic, clamped timestamps; line start/end
+   derived from words; per-word and per-line confidence from CTC character probability, vocal
+   energy under the word and word pacing. Lines under the threshold (default 55 %), with many
+   interpolated words, or with words placed over silence are marked **for review** and listed
+   in the quality report together with the overall confidence, high/medium/low section counts,
+   unmatched words and long gaps in the vocal track that have no timed lyrics (energy heuristic).
 
 ### Accuracy notes and limits
 
@@ -161,8 +181,20 @@ The pasted lyrics are always the **source of truth**. Whisper is never allowed t
   the recording reduce confidence — those lines are flagged. Use the editor to fix them.
 - Heavily mumbled or slurred vocals (for example Playboi Carti style ad-libs) are hard for any
   speech model. The whole-song audio alignment still places most words in time, but the
-  confidence score stays low on mumble rap, so some lines stay marked **for review** — listen to
+  confidence score stays low on mumble rap, so many lines stay marked **for review** — listen to
   them and fix with the editor if needed. Vocal separation (Demucs) usually helps on dense rap mixes.
+- **Extreme Mumble Rap Mode** (left panel toggle, or Settings → Processing preset) turns on the
+  accuracy-first configuration: Demucs vocal separation, Whisper `medium` with the first words
+  of your lyrics as a prompt and Silero VAD off (so quiet or mumbled vocal sounds are not
+  skipped), the whole-song CTC aligner, the second-pass refinement model, and phoneme timing.
+  It frees Whisper from GPU memory before the alignment models load. It is slower than standard
+  mode (about 2–4 minutes for a 3-minute song on an RTX 3060), but uses the same local models
+  and no paid service.
+- Phoneme timestamps are **estimated** from word timing and dictionary pronunciation; they are
+  not a phone-level acoustic model. Treat them as a guide, not exact measurements.
+- TTML background vocals use the documented Apple Music / Spicy Lyrics `ttm:role="x-bg"`
+  wrapper around timed word spans. The file is checked as valid XML, but it was not uploaded
+  into the Spicy Lyrics Spotify extension here — test it in the Lyrics Manager first.
 - Results depend on audio quality. A clean vocal (or Demucs separation) improves everything.
 
 ### Caching
@@ -177,6 +209,14 @@ audio, lyrics or model settings re-runs the pipeline. You can clear the cache in
 
 Open with **Edit** after a sync. Everything autosaves (and `Ctrl+Z` / `Ctrl+Y` undo/redo).
 
+- **Word timeline**: drag the handle between two words to move their shared boundary (arrow
+  keys also work: 0.01 s per press, Shift = 0.1 s).
+- **Re-align line**: run the CTC aligner again for the selected line only, on a short audio
+  window, without re-running the whole pipeline. The old times are kept if the new candidate
+  looks unreliable.
+- **Loop** the selected line, and slow playback (0.5× / 0.75×) without changing pitch.
+- See phoneme chips (with estimated times and source) and markers for ad-libs and words with
+  no vocal energy under them.
 - Edit word text, line text, word start/end, line start/end.
 - Shift one line or **all timestamps** by ±0.05 s … ±1 s.
 - **Split** a line before any word (scissors button) and **merge** with the previous/next line.
@@ -200,7 +240,7 @@ Open with **Export** (top bar or left panel). The modal shows a **live preview**
 | **Enhanced LRC** | word | `[mm:ss.xx] <mm:ss.xx>word <mm:ss.xx>word …` |
 | **TTML** | word | Apple Music / Spicy Lyrics structure, `itunes:timing="Word"` |
 | **TTML (line)** | line | Same structure with `itunes:timing="Line"` |
-| **JSON** | word | Full document: lines, words, confidence, metadata |
+| **JSON** | word | Full document: lines, words, confidence, phonemes, background flags, quality report, metadata |
 | **SRT** | line | SubRip subtitles |
 | **WebVTT** | word in cues | Inline `<hh:mm:ss.mmm>` word timestamps |
 | **Plain text** | none | Lyrics only |
@@ -224,9 +264,10 @@ Apple Music TTML format:
   `<span begin end>word</span>` elements separated by single spaces.
 - Empty lines are omitted (Spicy Lyrics rejects empty lines). Timestamps use `mm:ss.mmm`.
 
-**Compatibility statement:** the export is well-formed XML and matches the published Spicy
-Lyrics / Apple Music TTML rules. It was **not** uploaded into the Spicy Lyrics Spotify extension
-during development, so test it locally with **Lyrics Manager → Upload TTML** before submitting.
+**Compatibility statement:** the export is well-formed XML and follows the published Spicy
+Lyrics / Apple Music TTML rules, including `ttm:role="x-bg"` for background vocals. It was
+**not** uploaded into the Spicy Lyrics Spotify extension during development, so test it locally
+with **Lyrics Manager → Upload TTML** before submitting.
 
 ### Spicy Lyrics API research
 
@@ -268,7 +309,9 @@ a Cancel button. Save editor changes before rendering. Renders are stored in
   (fast/balanced/high/best mapping to base/small/medium/large-v3), **alignment language**.
 - **GPU acceleration** toggle (shows the detected GPU; CPU fallback is automatic).
 - **Vocal separation** toggle (Demucs).
-- **Forced word alignment** toggle + alignment model choice.
+- **Processing preset**: Standard or Extreme Mumble Rap Mode.
+- **Forced word alignment** toggle, alignment model choice, second-pass refinement model,
+  phoneme timing toggle, and vocal separation model (`htdemucs` or slower `htdemucs_ft`).
 - **Low-confidence threshold** for review flags.
 - **Default export format**, **default lyrics animation**, font family, font size, text/highlight
   colors, alignment, line spacing, animation intensity, glow, preview background.
@@ -357,7 +400,8 @@ LyricsSync/
 │     ├─ main.py              FastAPI routes (projects, audio, jobs, exports, video, settings)
 │     ├─ pipeline.py          orchestration: decode → separate → transcribe → map → forced align
 │     ├─ aligner.py           lyric parsing, phonetic monotonic lyric↔transcript alignment, interpolation
-│     ├─ forced_align.py      wav2vec2 CTC forced alignment (whole-song Viterbi, per-line fallback)
+│     ├─ forced_align.py      wav2vec2 CTC forced alignment (whole-song Viterbi, refinement pass, region re-align)
+│     ├─ phonemes.py          CMU / rule-based phoneme lookup and estimated phoneme times
 │     ├─ lyrics.py            LRCLIB and Genius lyrics search + fetch (public endpoints, no key)
 │     ├─ exporters.py         LRC, Enhanced LRC, TTML, JSON, SRT, WebVTT, TXT + validation
 │     ├─ video.py             Pillow frame renderer + FFmpeg encoder

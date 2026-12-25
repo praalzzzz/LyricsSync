@@ -4,7 +4,7 @@ import { api, copyText, downloadText } from '../api'
 import { fmtBytes } from '../lib/format'
 import { useStudio } from '../store'
 import type { ExportFormat, ExportResult } from '../types'
-import { Modal, Spinner } from './ui'
+import { Modal, Spinner, Toggle } from './ui'
 
 const FORMAT_ICONS: Record<string, React.ReactNode> = {
   lrc: <FileText className="h-4 w-4" />,
@@ -34,6 +34,7 @@ export default function ExportModal({ open, onClose }: { open: boolean; onClose:
   const [format, setFormat] = useState(settings?.default_export || 'ttml')
   const [result, setResult] = useState<ExportResult | null>(null)
   const [loading, setLoading] = useState(false)
+  const [includeAdlibs, setIncludeAdlibs] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const reqId = useRef(0)
 
@@ -70,7 +71,7 @@ export default function ExportModal({ open, onClose }: { open: boolean; onClose:
     setError(null)
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.exportLyrics(format, project.result!)
+        const res = await api.exportLyrics(format, project.result!, includeAdlibs)
         if (id === reqId.current) {
           setResult(res)
           setLoading(false)
@@ -84,7 +85,7 @@ export default function ExportModal({ open, onClose }: { open: boolean; onClose:
       }
     }, 150)
     return () => window.clearTimeout(timer)
-  }, [open, format, project?.result])
+  }, [open, format, project?.result, includeAdlibs])
 
   const current = useMemo(() => formats.find((f) => f.id === format), [formats, format])
   const previewText = useMemo(() => {
@@ -163,6 +164,14 @@ export default function ExportModal({ open, onClose }: { open: boolean; onClose:
 
           {/* Preview + validation */}
           <div className="min-w-0 space-y-3">
+            <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5">
+              <Toggle
+                checked={includeAdlibs}
+                onChange={setIncludeAdlibs}
+                label="Include ad-libs / background vocals"
+                description={'Parenthetical words like (Yeah) are marked as background vocals (TTML ttm:role="x-bg"). Turn off to export the main lyrics only. JSON always keeps everything.'}
+              />
+            </div>
             {/* Validation */}
             <div>
               {loading ? (
