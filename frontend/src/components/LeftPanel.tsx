@@ -426,7 +426,7 @@ export default function LeftPanel({
             <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5 text-xs text-zinc-400">
               <div className="flex flex-wrap gap-1.5">
                 <span className="chip border border-emerald-500/20 bg-emerald-500/10 text-emerald-300">
-                  {Math.round((res.meta.coverage ?? 0) * 100)}% words matched
+                  {Math.round((res.meta.coverage ?? 0) * 100)}% words aligned
                 </span>
                 {res.meta.low_confidence_lines ? (
                   <span className="chip border border-amber-500/20 bg-amber-500/10 text-amber-300">

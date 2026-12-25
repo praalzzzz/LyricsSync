@@ -20,6 +20,8 @@ from .config import CACHE_DIR, PROJECTS_DIR, STAGE_LABELS
 from .jobs import Job, JobCancelled, check_cancel, update_job
 
 _whisper_cache: dict[tuple[str, str, str], Any] = {}
+# Bump when the alignment algorithm changes so old cached results are not reused.
+CACHE_VERSION = 2
 _dll_ready = False
 
 
@@ -118,6 +120,7 @@ def _separate_vocals(wav_path: Path, out_root: Path, device: str, job: Job, canc
 
 def _cache_key(audio_hash: str, lyrics: str, options: dict[str, Any]) -> str:
     relevant = {k: options.get(k) for k in ("whisper_model", "use_gpu", "vocal_separation", "language", "quality", "forced_alignment", "align_model")}
+    relevant["pipeline_version"] = CACHE_VERSION
     raw = json.dumps({"a": audio_hash, "l": hashlib.sha256(lyrics.encode("utf-8")).hexdigest(), "o": relevant}, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 

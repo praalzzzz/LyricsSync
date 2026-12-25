@@ -22,7 +22,7 @@ Python 3.10+ is installed by the installer when it is missing. Node.js is not ne
 
 ### Install once
 
-Download **`LuminaSync-Setup-1.1.2.exe`** from the
+Download **`LuminaSync-Setup-1.1.3.exe`** from the
 [Releases page](https://github.com/praalzzzz/LyricsSync/releases) and double-click it.
 
 1. Choose the install folder (default: `%LOCALAPPDATA%\Programs\Lumina Sync`, no admin rights needed).
@@ -136,12 +136,15 @@ The pasted lyrics are always the **source of truth**. Whisper is never allowed t
    example when Whisper writes “bitch ass” as “bihas”. Words Whisper heard but that are not in
    your lyrics are skipped; words in your lyrics that Whisper missed are interpolated between
    their aligned neighbours and flagged as low confidence.
-5. **CTC forced alignment (per line)** — a `wav2vec2` CTC model (WhisperX-style) runs on a window
-   around each line. A Viterbi pass over the emission frames aligns the **characters of your
-   lyric words** directly to the audio and gives exact word starts/ends and a confidence score.
-   Lines that Whisper could not match at all still get a direct audio alignment inside the gap
-   between their neighbours, with confidence capped and the line marked **for review**.
-   If a line cannot be aligned reliably, the transcript-mapping times are kept unchanged.
+5. **Whole-song CTC forced alignment** — a `wav2vec2` CTC model (WhisperX-style) runs over the
+   whole vocal track once. One Viterbi pass over all emission frames aligns the **characters of
+   all your lyric words** directly to the audio and gives exact word starts/ends and a
+   confidence score. This does not depend on Whisper hearing the words correctly, so heavily
+   mumbled or slurred rap stays in time instead of stretching lines over silent gaps. Words
+   that could not be placed fall back to the gap between their neighbours and are marked
+   **for review**. If the whole-song pass is not possible (for example a very long song), the
+   app falls back to aligning each line in its own window. The result panel shows
+   **% words aligned** — the share of lyric words that got their time from the audio.
 6. **Post-processing** — monotonic, clamped timestamps; line start/end derived from words;
    per-word and per-line confidence; lines under the threshold (default 55 %) or with many
    interpolated words are marked **for review** so the app never pretends uncertain timing is exact.
@@ -157,9 +160,9 @@ The pasted lyrics are always the **source of truth**. Whisper is never allowed t
 - Very long sustained notes, screams, heavily processed vocals or lyrics that differ a lot from
   the recording reduce confidence — those lines are flagged. Use the editor to fix them.
 - Heavily mumbled or slurred vocals (for example Playboi Carti style ad-libs) are hard for any
-  speech model. Phonetic matching and the per-line audio alignment recover many of those lines,
-  but some lines stay marked **for review** — listen to them and fix with the editor if needed.
-  Vocal separation (Demucs) usually helps on dense rap mixes.
+  speech model. The whole-song audio alignment still places most words in time, but the
+  confidence score stays low on mumble rap, so some lines stay marked **for review** — listen to
+  them and fix with the editor if needed. Vocal separation (Demucs) usually helps on dense rap mixes.
 - Results depend on audio quality. A clean vocal (or Demucs separation) improves everything.
 
 ### Caching
@@ -354,7 +357,7 @@ LyricsSync/
 │     ├─ main.py              FastAPI routes (projects, audio, jobs, exports, video, settings)
 │     ├─ pipeline.py          orchestration: decode → separate → transcribe → map → forced align
 │     ├─ aligner.py           lyric parsing, phonetic monotonic lyric↔transcript alignment, interpolation
-│     ├─ forced_align.py      wav2vec2 CTC forced alignment (Viterbi) per lyric line
+│     ├─ forced_align.py      wav2vec2 CTC forced alignment (whole-song Viterbi, per-line fallback)
 │     ├─ lyrics.py            LRCLIB and Genius lyrics search + fetch (public endpoints, no key)
 │     ├─ exporters.py         LRC, Enhanced LRC, TTML, JSON, SRT, WebVTT, TXT + validation
 │     ├─ video.py             Pillow frame renderer + FFmpeg encoder
